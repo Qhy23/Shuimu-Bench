@@ -47,7 +47,12 @@ def ask_conflict(name: str, remaining: int, parent) -> tuple:
     btn_skip = box.addButton("跳过", QMessageBox.ButtonRole.NoRole)
     btn_keep = box.addButton("两者都保留(自动加 _1)",
                              QMessageBox.ButtonRole.AcceptRole)
+    btn_cancel = box.addButton("取消整次粘贴",
+                               QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(btn_keep)
+    # 显式绑逃逸键: 无 RejectRole 按钮时 Qt 隐式逃逸键会取 NoRole 按钮
+    # (实测曾落"跳过"); 显式绑定后 Esc 确定性地取消整次粘贴.
+    box.setEscapeButton(btn_cancel)
     box.exec()
     clicked = box.clickedButton()
     if clicked is btn_replace:
@@ -56,8 +61,10 @@ def ask_conflict(name: str, remaining: int, parent) -> tuple:
         choice = "skip"
     elif clicked is btn_keep:
         choice = "keep_both"
+    elif clicked is btn_cancel:
+        choice = "cancel"
     else:
-        choice = "cancel"   # Esc 或关闭框
+        choice = "cancel"   # 窗口管理器关闭(clickedButton 为 None)兜底按取消
     apply_all = bool(check is not None and check.isChecked())
     return choice, apply_all
 

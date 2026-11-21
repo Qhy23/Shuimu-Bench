@@ -10,7 +10,7 @@ import os
 from copy import deepcopy
 
 import pytest
-from PySide6.QtCore import QItemSelectionModel, QTimer
+from PySide6.QtCore import QItemSelectionModel, Qt, QTimer
 from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox
 
 from shuimu.core.config import DEFAULTS
@@ -357,7 +357,7 @@ def _drive_conflict_dialogs(button_text: str, times: int = 1,
 
     须在调用 _ask_conflict/_paste 之前挂上; offscreen 下模态 exec 的
     事件循环会处理定时器. check_first 时先勾选首个框的"应用于其余"
-    复选框. 找不到目标按钮则关闭对话框兜底(视为取消).
+    复选框. 找不到目标按钮则关闭对话框兜底(关闭经 else 分支按取消).
     """
     state = {"left": times, "first": True}
 
@@ -377,6 +377,28 @@ def _drive_conflict_dialogs(button_text: str, times: int = 1,
         else:
             box.close()
             return
+        state["left"] -= 1
+        if state["left"]:
+            QTimer.singleShot(20, drive)
+
+    QTimer.singleShot(20, drive)
+
+
+def _drive_conflict_escape(qtbot, times: int = 1) -> None:
+    """定时器驱动真实同名冲突框并按 Esc, 共 times 个.
+
+    回归背景 (2026-11-21): 无 RejectRole 按钮时 Qt 隐式逃逸键取
+    NoRole 按钮, Esc 曾落"跳过"而非取消; 显式取消按钮 + setEscapeButton
+    后 Esc 应确定性取消整次粘贴. 按键经 qtbot.keyClick (QtTest 封装).
+    """
+    state = {"left": times}
+
+    def drive():
+        box = QApplication.activeModalWidget()
+        if not isinstance(box, QMessageBox):
+            QTimer.singleShot(20, drive)
+            return
+        qtbot.keyClick(box, Qt.Key.Key_Escape)
         state["left"] -= 1
         if state["left"]:
             QTimer.singleShot(20, drive)
@@ -522,3 +544,27 @@ class TestConflictPaste:
         assert (ws / "b.txt").read_text() == "old"
         assert page._clipboard["paths"] == srcs
         assert msgs[-1] == "已跳过全部项目"
+
+    def test_real_dialog_escape_cancels(self, page, qtbot):
+        """真实对话框: 按 Esc -> (cancel, False), 不再落"跳过"."""
+        page, _ctl, _ws = page
+        _drive_conflict_escape(qtbot)
+        assert page._ask_conflict("a.txt", 2) == ("cancel", False)
+
+    def test_real_paste_escape_aborts(self, page, qtbot):
+        """端到端真实对话框: 首个冲突框按 Esc -> 取消整次粘贴不落盘."""
+        page, ctl, ws = page
+        for name in ("a.txt", "b.txt"):
+            (ws / name).write_text("old")
+        srcs = [self._conflict_src(ws, "a.txt"),
+                self._conflict_src(ws, "b.txt")]
+        page._clipboard = {"mode": "copy", "paths": srcs}
+        msgs = []
+        page.status_message.connect(msgs.append)
+        _drive_conflict_escape(qtbot)
+        page._paste()
+        assert (ws / "a.txt").read_text() == "old"
+        assert (ws / "b.txt").read_text() == "old"
+        assert page._clipboard["paths"] == srcs
+        assert msgs[-1] == "已取消粘贴"
+        assert not ctl.storage.list_operations()
