@@ -264,6 +264,80 @@ class TestFileOpActions:
         op = ctl.storage.list_operations()[0]
         assert op["action"] == "file_move" and op["status"] == "failed"
 
+    def test_copy_on_conflict_skip_all(self, ctl, tmp_path):
+        """skip: 全部源与目标同名 -> 不执行不留痕, 消息明示跳过."""
+        (tmp_path / "dst").mkdir()
+        (tmp_path / "dst" / "a.txt").write_text("old")
+        src = tmp_path / "src" / "a.txt"
+        src.parent.mkdir()
+        src.write_text("new")
+        result = ctl.file_copy([str(src)], str(tmp_path / "dst"),
+                               on_conflict="skip")
+        assert not result.ok
+        assert result.message == "已跳过全部项目(与目标同名)"
+        assert (tmp_path / "dst" / "a.txt").read_text() == "old"
+        assert src.read_text() == "new"
+        assert not ctl.storage.list_operations()
+
+    def test_copy_on_conflict_skip_partial(self, ctl, tmp_path):
+        """skip: 仅冲突源被剔除, 其余照常, 留痕记策略与跳过数."""
+        (tmp_path / "dst").mkdir()
+        (tmp_path / "dst" / "a.txt").write_text("old")
+        sdir = tmp_path / "src"
+        sdir.mkdir()
+        (sdir / "a.txt").write_text("new")
+        (sdir / "b.txt").write_text("bb")
+        result = ctl.file_copy([str(sdir / "a.txt"), str(sdir / "b.txt")],
+                               str(tmp_path / "dst"), on_conflict="skip")
+        assert result.ok
+        assert (tmp_path / "dst" / "a.txt").read_text() == "old"
+        assert (tmp_path / "dst" / "b.txt").read_text() == "bb"
+        assert "跳过 1 项同名" in result.message
+        op = ctl.storage.list_operations()[0]
+        assert json.loads(op["params"])["on_conflict"] == "skip"
+        assert json.loads(op["detail"])["skipped_conflict"] == 1
+
+    def test_copy_on_conflict_overwrite(self, ctl_trash, tmp_path):
+        """overwrite: 目标旧文件先入回收站, 新内容落位, 两动作留痕."""
+        (tmp_path / "dst").mkdir()
+        (tmp_path / "dst" / "a.txt").write_text("old")
+        sdir = tmp_path / "src"
+        sdir.mkdir()
+        (sdir / "a.txt").write_text("new")
+        result = ctl_trash.file_copy(
+            [str(sdir / "a.txt")], str(tmp_path / "dst"),
+            on_conflict="overwrite")
+        assert result.ok
+        assert (tmp_path / "dst" / "a.txt").read_text() == "new"
+        assert (tmp_path / "trash" / "files" / "a.txt").read_text() == "old"
+        actions = [op["action"] for op in ctl_trash.storage.list_operations()]
+        assert actions[0] == "file_copy" and "file_delete" in actions
+
+    def test_move_on_conflict_overwrite(self, ctl_trash, tmp_path):
+        """overwrite 对移动同样成立: 源消失, 旧目标入回收站."""
+        (tmp_path / "dst").mkdir()
+        (tmp_path / "dst" / "a.txt").write_text("old")
+        sdir = tmp_path / "src"
+        sdir.mkdir()
+        (sdir / "a.txt").write_text("new")
+        result = ctl_trash.file_move(
+            [str(sdir / "a.txt")], str(tmp_path / "dst"),
+            on_conflict="overwrite")
+        assert result.ok and not (sdir / "a.txt").exists()
+        assert (tmp_path / "dst" / "a.txt").read_text() == "new"
+        assert (tmp_path / "trash" / "files" / "a.txt").read_text() == "old"
+
+    def test_transfer_invalid_policy(self, ctl, tmp_path):
+        """非法冲突策略: 失败不留痕不动盘."""
+        (tmp_path / "dst").mkdir()
+        f = tmp_path / "a.txt"
+        f.write_text("x")
+        result = ctl.file_copy([str(f)], str(tmp_path / "dst"),
+                               on_conflict="bogus")
+        assert not result.ok and "非法冲突策略" in result.message
+        assert f.exists() and not (tmp_path / "dst" / "a.txt").exists()
+        assert not ctl.storage.list_operations()
+
     def test_delete_to_trash(self, ctl_trash, tmp_path):
         """删除入回收站, 留痕含原路径->回收站路径映射与后端名."""
         f = tmp_path / "a.txt"

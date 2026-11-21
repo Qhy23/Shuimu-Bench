@@ -208,15 +208,24 @@ class Controller(FolderActions, LearnActions, CloudActions, AiActions):
 
     # ---- 文件操作 ----
 
-    def file_copy(self, sources: list, dst_dir: str) -> ActionResult:
-        """把一批文件/目录复制到 dst_dir, 冲突自动改名, 留痕."""
-        return self._transfer(fileops.copy_batch, "file_copy", "复制",
-                              sources, dst_dir)
+    def file_copy(self, sources: list, dst_dir: str,
+                  on_conflict: str = "rename") -> ActionResult:
+        """把一批文件/目录复制到 dst_dir, 留痕.
 
-    def file_move(self, sources: list, dst_dir: str) -> ActionResult:
-        """把一批文件/目录移动到 dst_dir(剪切粘贴), 冲突自动改名, 留痕."""
+        on_conflict: rename(重名自动加 _1)/skip(跳过冲突源)/
+        overwrite(目标旧文件先入回收站再执行).
+        """
+        return self._transfer(fileops.copy_batch, "file_copy", "复制",
+                              sources, dst_dir, on_conflict=on_conflict)
+
+    def file_move(self, sources: list, dst_dir: str,
+                  on_conflict: str = "rename") -> ActionResult:
+        """把一批文件/目录移动到 dst_dir(剪切粘贴), 留痕.
+
+        on_conflict 语义同 file_copy.
+        """
         return self._transfer(fileops.move_batch, "file_move", "移动",
-                              sources, dst_dir)
+                              sources, dst_dir, on_conflict=on_conflict)
 
     def _retarget_index(self, old: str, new: str) -> int:
         """文件路径变更后同步登记行(old -> new, 含子孙), 返回更新行数."""
@@ -301,13 +310,35 @@ class Controller(FolderActions, LearnActions, CloudActions, AiActions):
                             {"path": created})
 
     def _transfer(self, batch, action: str, verb: str,
-                  sources: list, dst_dir: str) -> ActionResult:
-        """复制/移动共用骨架: 校验 -> 批操作 -> 留痕."""
+                  sources: list, dst_dir: str,
+                  on_conflict: str = "rename") -> ActionResult:
+        """复制/移动共用骨架: 冲突预处理 -> 校验 -> 批操作 -> 留痕."""
+        if on_conflict not in ("rename", "skip", "overwrite"):
+            return ActionResult(
+                False, f"非法冲突策略: {on_conflict}"
+                "(须为 rename/skip/overwrite)")
         sources = [s for s in sources if s]
         if not sources:
             return ActionResult(False, "没有可操作的项目")
         if not os.path.isdir(dst_dir):
             return ActionResult(False, f"目标目录不存在: {dst_dir}")
+        skipped_conflict = 0
+        if on_conflict == "skip":
+            conflicts = dict(fileops.find_conflicts(sources, dst_dir))
+            if conflicts:
+                skipped_conflict = len(conflicts)
+                sources = [s for s in sources if s not in conflicts]
+                if not sources:
+                    return ActionResult(
+                        False, "已跳过全部项目(与目标同名)",
+                        {"skipped_conflict": skipped_conflict})
+        elif on_conflict == "overwrite":
+            # 与 GUI 粘贴的 replace 语义一致: 目标旧文件先入回收站
+            # (file_delete 自带留痕与撤销), 之后再执行本批操作
+            stale = [dst for _src, dst
+                     in fileops.find_conflicts(sources, dst_dir)]
+            if stale:
+                self.file_delete(stale)
         items = batch(sources, dst_dir)
         detail = {
             "items": [{"src": i.src, "dst": i.dst, "status": i.status}
@@ -317,6 +348,8 @@ class Controller(FolderActions, LearnActions, CloudActions, AiActions):
                 if i.status == "ok"
                 and i.dst != os.path.join(dst_dir, os.path.basename(i.src))),
         }
+        if skipped_conflict:
+            detail["skipped_conflict"] = skipped_conflict
         ok_n = sum(1 for i in items if i.status == "ok")
         skip_n = sum(1 for i in items if i.status == "skipped")
         fail_n = sum(1 for i in items if i.status == "failed")
@@ -328,11 +361,15 @@ class Controller(FolderActions, LearnActions, CloudActions, AiActions):
             detail["index_updated"] = index_n
         self._push_undo(action, [(i.src, i.dst) for i in items
                                  if i.status == "ok"])
+        params = {"dst_dir": dst_dir, "count": len(sources)}
+        if on_conflict != "rename":
+            params["on_conflict"] = on_conflict
         self.storage.log_operation(
             action, status="failed" if fail_n else "ok",
-            params={"dst_dir": dst_dir, "count": len(sources)},
-            path_snapshot=dst_dir, detail=detail)
+            params=params, path_snapshot=dst_dir, detail=detail)
         message = f"已{verb} {ok_n} 项到 {dst_dir}"
+        if skipped_conflict:
+            message += f", 跳过 {skipped_conflict} 项同名"
         if skip_n:
             message += f", 跳过 {skip_n} 项"
         if fail_n:
