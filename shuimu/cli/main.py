@@ -11,6 +11,9 @@
   python cli.py resources 1
   python cli.py search 关键词
   python cli.py organize ./downloads --yes
+  python cli.py cp ./a.txt ./b.txt ./dst --on-conflict skip
+  python cli.py rm ./old.txt --yes              (移入回收站, 可 undo)
+  python cli.py import-dir 1 ./作业/            (递归导入为课程索引)
   python cli.py schedule --week 6
   python cli.py add-todo 微积分作业 --due 2026-10-26
   python cli.py import-schedule 个人校历.html
@@ -128,6 +131,7 @@ def build_parser() -> argparse.ArgumentParser:
     _build_links_subcommands(sub)
     _build_schedule_subcommands(sub)
     _build_plugins_subcommands(sub)
+    _build_file_subcommands(sub)
     build_campus_subcommands(sub)
     build_learn_subcommands(sub)
     build_cloud_subcommands(sub)
@@ -226,6 +230,48 @@ def _build_plugins_subcommands(sub) -> None:
     p_disable = sub.add_parser("plugin-disable",
                                help="禁用插件(禁用即不加载其代码)")
     p_disable.add_argument("plugin_id")
+
+
+def _build_file_subcommands(sub) -> None:
+    """注册文件操作相关子命令(GUI 文件页同源, 均为 Controller 动作的薄封装)."""
+    p_cp = sub.add_parser("cp", help="复制文件/目录到目标目录(重名自动加 _1)")
+    p_cp.add_argument("sources", nargs="+", help="源路径, 可多个")
+    p_cp.add_argument("dst_dir")
+    _add_on_conflict(p_cp)
+    p_mv = sub.add_parser("mv", help="移动文件/目录到目标目录(剪切)")
+    p_mv.add_argument("sources", nargs="+", help="源路径, 可多个")
+    p_mv.add_argument("dst_dir")
+    _add_on_conflict(p_mv)
+
+    p_rm = sub.add_parser("rm", help="把文件/目录移入回收站(可 undo 恢复)")
+    p_rm.add_argument("paths", nargs="+")
+    p_rm.add_argument("--yes", action="store_true", help="跳过移入回收站确认")
+
+    p_rename = sub.add_parser("rename", help="同目录重命名(索引路径同步)")
+    p_rename.add_argument("path")
+    p_rename.add_argument("new_name")
+
+    p_mkdir = sub.add_parser("mkdir", help="新建文件夹(重名自动改名)")
+    p_mkdir.add_argument("parent")
+    p_mkdir.add_argument("name", nargs="?", help="缺省为 \"新建文件夹\"")
+
+    sub.add_parser("undo", help="撤销最近一次文件操作(索引一并回滚)")
+
+    p_imp = sub.add_parser(
+        "import-dir", help="递归导入目录为课程虚拟文件夹 + 文件索引")
+    p_imp.add_argument("course_id", type=int)
+    p_imp.add_argument("path", help="磁盘目录")
+    p_imp.add_argument("--folder", type=int,
+                       help="落到该虚拟文件夹下(缺省课程根)")
+
+
+def _add_on_conflict(parser) -> None:
+    """给 cp/mv 加同名冲突策略选项."""
+    parser.add_argument(
+        "--on-conflict", choices=("rename", "skip", "overwrite"),
+        default="rename",
+        help="同名冲突策略: rename 自动加 _1(默认)/skip 跳过/overwrite"
+             " 旧文件先入回收站")
 
 
 def _resource_status(row) -> str:
@@ -427,11 +473,15 @@ _LINKS_COMMANDS = ("links", "add-link", "edit-link", "rm-link", "open-link")
 _PLUGIN_COMMANDS = ("plugins", "plugin-run", "plugin-enable",
                     "plugin-disable")
 
+_FILE_COMMANDS = ("cp", "mv", "rm", "rename", "mkdir", "undo", "import-dir")
+
 
 def run_command(ctl: Controller, args) -> int:
     """执行一条已解析的命令, 返回退出码. 不持有连接, 由调用方管理."""
     if args.command in _WORKSPACE_COMMANDS:
         return _run_workspace_command(ctl, args)
+    if args.command in _FILE_COMMANDS:
+        return _run_file_command(ctl, args)
     if args.command in _LINKS_COMMANDS:
         return _run_links_command(ctl, args)
     if args.command in _PLUGIN_COMMANDS:
@@ -473,6 +523,30 @@ def _run_workspace_command(ctl: Controller, args) -> int:
             print(f"#{op['id']} [{op['status']}] {op['action']}"
                   f" | {op['path_snapshot'] or '-'} | {op['detail'] or ''}")
     return 0
+
+
+def _run_file_command(ctl: Controller, args) -> int:
+    """执行文件操作相关子命令(GUI 文件页同源动作的薄封装)."""
+    if args.command in ("cp", "mv"):
+        action = ctl.file_copy if args.command == "cp" else ctl.file_move
+        return _emit(action(args.sources, args.dst_dir,
+                            on_conflict=args.on_conflict))
+    if args.command == "rm":
+        if not args.yes:
+            answer = input(f"把 {len(args.paths)} 项移入回收站? [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                print("已取消", file=sys.stderr)
+                return 2
+        return _emit(ctl.file_delete(args.paths))
+    if args.command == "rename":
+        return _emit(ctl.file_rename(args.path, args.new_name))
+    if args.command == "mkdir":
+        return _emit(ctl.file_mkdir(args.parent, args.name))
+    if args.command == "undo":
+        return _emit(ctl.undo())
+    # import-dir
+    return _emit(ctl.import_directory(args.course_id, args.path,
+                                      folder_id=args.folder))
 
 
 

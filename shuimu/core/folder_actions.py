@@ -24,6 +24,8 @@ class FolderActions:
         """
         if not os.path.isdir(path):
             return ActionResult(False, f"不是目录: {path}")
+        if self.storage.get_course(course_id) is None:
+            return ActionResult(False, f"课程不存在: #{course_id}")
         if folder_id is not None:
             folder = self.storage.get_folder(folder_id)
             if folder is None or folder["course_id"] != course_id:

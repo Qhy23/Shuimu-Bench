@@ -48,6 +48,38 @@ python cli.py organize ./downloads --yes  # 执行; 目标同名自动加 _1 后
 
 整理计划自动跳过程序自身的数据库文件.
 
+## 文件操作
+
+与 GUI 文件页同源 (复制/移动/重命名/新建/删除入回收站/撤销), 全部留痕, 索引同步:
+
+```bash
+python cli.py cp a.txt b.txt ./dst               # 复制 (可多个源)
+python cli.py mv a.txt ./dst                     # 移动 (剪切)
+python cli.py cp a.txt ./dst --on-conflict skip  # 同名策略见下表
+python cli.py rm old.txt                         # 移入回收站 (--yes 跳过确认)
+python cli.py rename a.txt b.txt                 # 同目录重命名
+python cli.py mkdir ./dst 资料                    # 新建文件夹 (名字可省, 重名自动加 _1)
+python cli.py undo                               # 撤销最近一次文件操作
+```
+
+同名冲突策略 (`--on-conflict`, cp/mv):
+
+| 策略 | 行为 |
+|---|---|
+| `rename` (默认) | 目标重名自动加 `_1` 后缀 |
+| `skip` | 跳过冲突源, 其余照常 |
+| `overwrite` | 目标旧文件先移入回收站再执行 |
+
+`rm` 是移入回收站而非永久删除; `undo` 可恢复 (复制/新建入回收站, 移动移回原位, 删除从回收站恢复, 重命名改回). 撤销栈为会话内内存态, **单次调用进程间不共享**, 适合在 REPL 中使用.
+
+**递归导入目录为课程索引** (与 GUI 左栏"添加目录"同源, 只取导入瞬间的磁盘结构):
+
+```bash
+python cli.py add-course 高等数学
+python cli.py import-dir 1 ./hw              # 顶层建同名虚拟文件夹, 子目录递归, 文件登记索引
+python cli.py import-dir 1 ./hw --folder 3   # 落到指定虚拟文件夹下
+```
+
 ## 操作留痕
 
 ```bash
