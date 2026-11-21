@@ -11,11 +11,13 @@ from copy import deepcopy
 
 import pytest
 from PySide6.QtCore import QItemSelectionModel, Qt, QTimer
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox
 
 from shuimu.core.config import DEFAULTS
 from shuimu.core.controller import Controller
 from shuimu.core.storage import Storage
+from shuimu.gui import theme
 from shuimu.gui.file_page import FileBrowserPage
 
 
@@ -404,6 +406,69 @@ def _drive_conflict_escape(qtbot, times: int = 1) -> None:
             QTimer.singleShot(20, drive)
 
     QTimer.singleShot(20, drive)
+
+
+class TestDisplayEnhancements:
+    """显示增强: 表头排序 / 列显隐 / 剪切置灰."""
+
+    def test_sorting_enabled(self, page):
+        """表头排序开启且初始按名称列升序."""
+        page, _ctl, _ws = page
+        assert page.file_view.isSortingEnabled()
+        header = page.file_view.header()
+        assert header.sortIndicatorSection() == 0
+        assert header.sortIndicatorOrder() == Qt.SortOrder.AscendingOrder
+
+    def test_type_column_hidden_by_default(self, page):
+        """类型列默认隐藏, 其余列可见."""
+        page, _ctl, _ws = page
+        hidden = [c for c in range(page.file_model.columnCount())
+                  if page.file_view.isColumnHidden(c)]
+        assert hidden == [2]     # QFileSystemModel 列 2 = 类型
+
+    def test_header_menu_toggles_column(self, page):
+        """表头菜单: 每列一个勾选项, 取消勾选即隐藏该列."""
+        page, _ctl, _ws = page
+        menu = page._header_menu()
+        acts = menu.actions()
+        assert len(acts) == page.file_model.columnCount()
+        # 类型列(第 3 项)默认未勾选(已隐藏), 勾上即恢复显示
+        act_type = acts[2]
+        assert not act_type.isChecked()
+        act_type.toggle()
+        assert not page.file_view.isColumnHidden(2)
+        act_type.toggle()
+        assert page.file_view.isColumnHidden(2)
+
+    def test_cut_highlight(self, page, qtbot):
+        """剪切置灰: cut 集合内前景为次要色, 复制/粘贴后清除."""
+        page, _ctl, ws = page
+        f = ws / "a.txt"
+        f.write_text("x")
+        qtbot.waitUntil(lambda: page.file_model.index(str(f)).isValid())
+        idx = page.file_model.index(str(f))
+        page._clipboard["mode"] = "cut"
+        page._clipboard["paths"] = [str(f)]
+        page._sync_cut_highlight()
+        assert page.file_model.is_cut(str(f))
+        assert page.file_model.data(
+            idx, Qt.ItemDataRole.ForegroundRole) == QColor(theme.FG_DIM)
+        page._clipboard["mode"] = "copy"
+        page._sync_cut_highlight()
+        assert not page.file_model.is_cut(str(f))
+        assert page.file_model.data(
+            idx, Qt.ItemDataRole.ForegroundRole) != QColor(theme.FG_DIM)
+
+    def test_cut_selected_triggers_highlight(self, page, qtbot):
+        """右键剪切后选中项即置灰(行为级, 经视图选中)."""
+        page, _ctl, ws = page
+        f = ws / "b.txt"
+        f.write_text("y")
+        qtbot.waitUntil(lambda: page.file_model.index(str(f)).isValid())
+        idx = page.file_model.index(str(f))
+        page.file_view.setCurrentIndex(idx)
+        page._cut_selected()
+        assert page.file_model.is_cut(str(f))
 
 
 class TestConflictPaste:

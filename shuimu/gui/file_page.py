@@ -13,7 +13,7 @@
 import os
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Signal
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from shuimu.core.controller import Controller, detect_kind
 from shuimu.core.paths import default_workspace_root
-from shuimu.gui import dialogs
+from shuimu.gui import dialogs, theme
 from shuimu.gui.dialogs import warn
 
 
@@ -40,6 +40,43 @@ def _button(text: str, slot) -> QPushButton:
     btn: QPushButton = QPushButton(text)
     btn.clicked.connect(slot)
     return btn
+
+
+class CutAwareFSModel(QFileSystemModel):
+    """支持剪切置灰的文件系统模型(本页私有实例).
+
+    只覆盖 ForegroundRole 的只读展示, 不写模型数据; 被置灰路径集合
+    由页面在剪贴板变化时推入(set_cut_paths).
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cut_paths: set = set()
+
+    def set_cut_paths(self, paths: set) -> None:
+        """更新置灰路径集合并通知视图重绘(选中/展开状态不受影响).
+
+        仅对增删路径逐个发 dataChanged(合法索引), 不整模型广播.
+        """
+        if paths == self._cut_paths:
+            return
+        old, self._cut_paths = self._cut_paths, set(paths)
+        for path in old | self._cut_paths:
+            index = self.index(path)
+            if index.isValid():
+                self.dataChanged.emit(
+                    index.siblingAtColumn(0),
+                    index.siblingAtColumn(self.columnCount() - 1))
+
+    def is_cut(self, path: str) -> bool:
+        """路径当前是否处于剪切置灰态(测试与页面查询用)."""
+        return path in self._cut_paths
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if role == Qt.ItemDataRole.ForegroundRole:
+            if self.filePath(index) in self._cut_paths:
+                return QColor(theme.FG_DIM)
+        return super().data(index, role)
 
 
 class FileBrowserPage(QWidget):
@@ -72,12 +109,19 @@ class FileBrowserPage(QWidget):
         row.addWidget(_button("上级", self._go_up))
         row.addWidget(_button("浏览...", self._pick_workspace_root))
         layout.addLayout(row)
-        self.file_model = QFileSystemModel(self)
+        self.file_model = CutAwareFSModel(self)
         self.file_model.setRootPath("")  # 模型挂载整个文件系统, 视图定位到工作目录
         self.file_view = QTreeView(self)
         self.file_view.setModel(self.file_model)
         self.file_view.setRootIndex(self.file_model.index(self._workspace_root))
         self.file_view.setColumnWidth(0, 260)
+        # 表头点击排序(初始按名称升序) + 表头右键列显隐; 默认隐藏"类型"列
+        self.file_view.setSortingEnabled(True)
+        self.file_view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
+        self.file_view.setColumnHidden(2, True)
+        header = self.file_view.header()
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._show_header_menu)
         # 多选 + 整行选中; 关闭内联编辑, 重命名一律走对话框+controller 留痕
         self.file_view.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -282,12 +326,42 @@ class FileBrowserPage(QWidget):
             self.status_message.emit("请先选中文件或目录")
         return paths
 
+    def _show_header_menu(self, pos) -> None:
+        """表头右键: 弹出列显隐菜单."""
+        self._header_menu().exec(
+            self.file_view.header().mapToGlobal(pos))
+
+    def _header_menu(self) -> QMenu:
+        """构建列显隐菜单(勾选切换; 独立成函数便于测试)."""
+        menu = QMenu(self)
+        for col in range(self.file_model.columnCount()):
+            title = self.file_model.headerData(
+                col, Qt.Orientation.Horizontal, Qt.ItemDataRole.DisplayRole)
+            act = QAction(str(title), menu)
+            act.setCheckable(True)
+            act.setChecked(not self.file_view.isColumnHidden(col))
+            act.toggled.connect(
+                lambda on, c=col: self.file_view.setColumnHidden(c, not on))
+            menu.addAction(act)
+        return menu
+
+    def _sync_cut_highlight(self) -> None:
+        """剪切置灰: 剪贴板为 cut 时置灰源路径集合, 其余情形清空.
+
+        在本页剪/复制/粘贴后调用; 剪贴板为主窗口注入的共享实例时,
+        其他持有方的变更不通知本页, 置灰以其下次自身操作为准.
+        """
+        paths = (set(self._clipboard["paths"])
+                 if self._clipboard["mode"] == "cut" else set())
+        self.file_model.set_cut_paths(paths)
+
     def _copy_selected(self) -> None:
         paths = self._selected_or_hint()
         if not paths:
             return
         self._clipboard["mode"] = "copy"
         self._clipboard["paths"] = paths
+        self._sync_cut_highlight()
         self.status_message.emit(f"已复制 {len(paths)} 项")
 
     def _cut_selected(self) -> None:
@@ -296,6 +370,7 @@ class FileBrowserPage(QWidget):
             return
         self._clipboard["mode"] = "cut"
         self._clipboard["paths"] = paths
+        self._sync_cut_highlight()
         self.status_message.emit(f"已剪切 {len(paths)} 项(粘贴后生效)")
 
     def _paste(self) -> None:
@@ -315,6 +390,7 @@ class FileBrowserPage(QWidget):
         result = dialogs.perform_paste(ctl, self._clipboard,
                                        self._paste_target(),
                                        self._ask_conflict)
+        self._sync_cut_highlight()
         self.status_message.emit(result.message)
 
     def _paste_target(self) -> str:
