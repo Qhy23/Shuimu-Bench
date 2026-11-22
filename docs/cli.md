@@ -102,6 +102,7 @@ python cli.py plugin-run <id> --path <目标> --set K=V   # 运行并留痕
 服务型插件的专属子命令(用法见各插件文档: [campus](plugin-campus.md) / [learn](plugin-learn.md) / [cloud](plugin-cloud.md)):
 
 ```bash
+python cli.py campus-calendar                  # 从信息门户拉取课表进日程(需校园登录)
 python cli.py cloud-browse "https://cloud.tsinghua.edu.cn/d/<分享id>/"   # 云盘分享库浏览预览(只读)
 python cli.py cloud-mount  "https://cloud.tsinghua.edu.cn/d/<分享id>/"   # 挂载: 同名目录登记为课程链接资源
 ```

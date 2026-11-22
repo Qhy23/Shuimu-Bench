@@ -9,7 +9,8 @@ import sys
 from shuimu.core.actions import ActionResult
 from shuimu.core.controller import Controller
 
-CAMPUS_COMMANDS = ("campus-login", "campus-status", "campus-logout")
+CAMPUS_COMMANDS = ("campus-login", "campus-status", "campus-logout",
+                   "campus-calendar")
 
 
 def build_campus_subcommands(sub) -> None:
@@ -30,6 +31,10 @@ def build_campus_subcommands(sub) -> None:
 
     sub.add_parser("campus-logout", help="清除本机会话(设备指纹保留)")
 
+    sub.add_parser(
+        "campus-calendar",
+        help="从信息门户拉取教学日历, 替换日程课程段(需校园登录)")
+
 
 def run_campus_command(ctl: Controller, args) -> int:
     """执行校园相关子命令; 供 cli/main.py 的分发调用."""
@@ -37,6 +42,8 @@ def run_campus_command(ctl: Controller, args) -> int:
         return _cmd_campus_login(ctl, args)
     if args.command == "campus-status":
         return _cmd_campus_status(ctl, args)
+    if args.command == "campus-calendar":
+        return _emit(ctl.campus_calendar_import())
     return _emit(ctl.campus_logout())
 
 

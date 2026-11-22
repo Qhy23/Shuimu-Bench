@@ -725,6 +725,19 @@ class TestCampusCommands:
         assert code == 2 and "未登录" in err
 
     @pytest.mark.usefixtures("campus_cli")
+    def test_calendar_plugin_disabled(self, capsys, db):
+        """campus 插件未启用: campus-calendar 退出 2."""
+        code, _out, err = run_full(capsys, db, "campus-calendar")
+        assert code == 2 and "未启用" in err
+
+    @pytest.mark.usefixtures("campus_cli")
+    def test_calendar_not_logged_in(self, capsys, db):
+        """已启用但未登录: campus-calendar 退出 2."""
+        assert run(capsys, db, "plugin-enable", "campus", "--yes")[0] == 0
+        code, _out, err = run_full(capsys, db, "campus-calendar")
+        assert code == 2 and "未登录" in err
+
+    @pytest.mark.usefixtures("campus_cli")
     def test_logout_without_session(self, capsys, db):
         """本无会话登出成功."""
         code, out = run(capsys, db, "campus-logout")
