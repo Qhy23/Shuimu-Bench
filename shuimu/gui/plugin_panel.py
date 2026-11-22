@@ -1,8 +1,7 @@
 """左栏插件面板: 全部插件记录 + 启用/禁用按钮 (自 main_window 分出).
 
 面板只做展示与状态切换入口, 动作经信号交主窗口执行(门禁确认/
-页签显隐/目录刷新都在宿主); app 型插件的"运行"入口见 reload 的
-run_requested 回调接线.
+页签显隐/目录刷新都在宿主).
 """
 
 from PySide6.QtCore import Qt, Signal

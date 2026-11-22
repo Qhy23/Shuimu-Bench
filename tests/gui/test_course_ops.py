@@ -1,9 +1,13 @@
 """左栏索引操作测试: 菜单形态, 新建/重命名/删除文件夹, 移动到, 登记落点."""
 
+from pathlib import Path
+
 from PySide6.QtWidgets import QMessageBox
 
+from shuimu.core import pluginman
 from shuimu.core.storage import Storage
 from shuimu.gui.main_window import MainWindow
+from tests.plugin_util import make_plugin_dir
 
 
 class _FakeInput:
@@ -141,6 +145,35 @@ class TestMenus:
         assert _texts(window._build_course_menu(link_node)) \
             == ["打开", "", "移动到...", "移除索引"]
         _s.close()
+
+    def test_resource_menu_plugin_submenu(self, qtbot, tmp_path,
+                                           monkeypatch):
+        """资源条目右键含"插件"子菜单, 按条目类型过滤, 触发带 path."""
+        ext = Path(pluginman.external_plugins_dir())
+        make_plugin_dir(ext, "filetool", manifest={"applies_to": ["file"]})
+        make_plugin_dir(ext, "linktool", manifest={"applies_to": ["link"]})
+        window, storage, _cid, _f1, _f2, _rid, course = _setup(qtbot, tmp_path)
+        received = []
+        monkeypatch.setattr(window, "_on_plugin_requested",
+                            lambda pid, paths: received.append((pid, paths)))
+        folder_node = course.child(0)
+        file_node = folder_node.child(0).child(0)
+        link_node = folder_node.child(1)
+
+        file_menu = window._build_course_menu(file_node)
+        sub = next(a.menu() for a in file_menu.actions() if a.text() == "插件")
+        assert [a.text() for a in sub.actions()] == ["filetool"]
+        sub.actions()[0].trigger()
+        assert received == [("filetool", [file_node.toolTip(0)])]
+
+        link_menu = window._build_course_menu(link_node)
+        sub_link = next(a.menu() for a in link_menu.actions()
+                        if a.text() == "插件")
+        assert [a.text() for a in sub_link.actions()] == ["linktool"]
+
+        folder_menu = window._build_course_menu(folder_node)
+        assert "插件" not in _texts(folder_menu)   # 文件夹无插件目标
+        storage.close()
 
     def test_shortcuts_registered(self, qtbot, tmp_path):
         """仅 F2/Del 两个快捷键(索引操作, 无文件操作键)."""

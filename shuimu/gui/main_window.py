@@ -45,7 +45,8 @@ from shuimu.core.controller import Controller
 from shuimu.core.paths import user_themes_dir
 from shuimu.core.storage import Storage
 from shuimu.core.url_open import wslview_open as _wslview_open
-from shuimu.gui import artwork, dialogs, favicons, file_icons, theme
+from shuimu.gui import artwork, dialogs, favicons, file_icons, \
+    plugin_menu, theme
 from shuimu.gui.dialogs import LogPreviewDialog, confirm_network_enable, warn
 from shuimu.gui.file_page import FileBrowserPage
 from shuimu.gui.links_page import LinksPage
@@ -422,7 +423,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"无法打开: {path}")
 
     def _on_plugin_requested(self, plugin_id: str, paths: list) -> None:
-        """文件页/左栏请求运行插件: 参数对话框 -> 运行 -> 结果对话框."""
+        """文件页/左栏/插件面板请求运行插件: 参数框 -> 运行 -> 结果框."""
         record = self.ctl.plugins.get(plugin_id)
         if record is None or record.status != "ok":
             self.statusBar().showMessage(f"插件不可用: {plugin_id}")
@@ -657,6 +658,12 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction("移动到...", self._move_current)
             menu.addAction("移除索引", self._remove_selected)
+            # 索引条目也可作为插件目标(链接类插件由此获得 GUI 入口)
+            if res is not None:
+                plugin_menu.add_plugin_submenu(
+                    menu, self.ctl.plugins.catalog(), {res["kind"]},
+                    lambda pid, p=res["path_or_url"]:
+                        self._on_plugin_requested(pid, [p]))
         return menu
 
     def _course_id_of_item(self, item):

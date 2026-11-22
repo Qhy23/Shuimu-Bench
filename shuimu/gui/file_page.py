@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from shuimu.core.controller import Controller, detect_kind
 from shuimu.core.paths import default_workspace_root
-from shuimu.gui import dialogs, file_icons, theme
+from shuimu.gui import dialogs, file_icons, plugin_menu, theme
 from shuimu.gui.dialogs import warn
 
 
@@ -285,15 +285,8 @@ class FileBrowserPage(QWidget):
         self._plugin_catalog = list(manifests)
 
     def _plugin_actions(self, kinds: set) -> list:
-        """适用于当前所选全部类型的插件清单.
-
-        所选每一项的类型都在插件 applies_to 内才显示, 混入不适用
-        类型(如目录+文件多选)时整项隐藏.
-        """
-        if not kinds:
-            return []
-        return [m for m in self._plugin_catalog
-                if kinds <= set(m.applies_to)]
+        """适用于当前所选全部类型的插件清单(委托共用助手, 保留方法名便于测试)."""
+        return plugin_menu.applicable_plugins(self._plugin_catalog, kinds)
 
     def _build_context_menu(self, on_item: bool, on_dir: bool = False) -> QMenu:
         """构造右键菜单(与弹出分离, 便于测试).
@@ -305,18 +298,11 @@ class FileBrowserPage(QWidget):
         if on_item:
             menu.addAction("打开", self._open_current)
             menu.addAction("加入课程", self._request_add)
-            applicable = self._plugin_actions(
-                {detect_kind(p) for p in self.selected_paths()})
-            if applicable:
-                plugin_menu = menu.addMenu("插件")
-                for manifest in applicable:
-                    act = plugin_menu.addAction(manifest.name)
-                    act.setToolTip(manifest.description)
-                    # 默认参绑定 id, 防循环变量闭包陷阱; 路径在触发时现取
-                    act.triggered.connect(
-                        lambda _checked=False, pid=manifest.id:
-                            self.plugin_requested.emit(
-                                pid, self.selected_paths()))
+            plugin_menu.add_plugin_submenu(
+                menu, self._plugin_catalog,
+                {detect_kind(p) for p in self.selected_paths()},
+                lambda pid: self.plugin_requested.emit(
+                    pid, self.selected_paths()))
             menu.addSeparator()
             menu.addAction(self.act_copy)
             menu.addAction(self.act_cut)
