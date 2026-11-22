@@ -1,10 +1,14 @@
-"""hwcheck 插件测试: 规则包解析与五类检查(直接调 run, 不依赖框架接入)."""
+"""hwcheck 插件测试: 规则包解析与五类检查(直接调 run, 不依赖框架接入).
+
+插件已移出发现目录 (2026-11-21 目录改名 _hwcheck, 源码保留待重设计),
+本测试继续直连导入验证其纯逻辑.
+"""
 
 import pytest
 import yaml
 
 from shuimu.core.pluginapi import PluginJob
-from shuimu.plugins.hwcheck import plugin
+from shuimu.plugins._hwcheck import plugin
 
 STUDENT_ID = "20231234567"   # 202 + 8 位, 匹配 strict 的学号正则
 

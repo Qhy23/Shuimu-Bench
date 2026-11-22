@@ -13,7 +13,6 @@ from fnmatch import fnmatch
 
 import yaml
 
-from shuimu.core.paths import builtin_plugins_dir
 from shuimu.core.pluginapi import (
     PluginJob,
     PluginReport,
@@ -64,8 +63,8 @@ SCAN_EXTENSIONS = {".py", ".ipynb", ".md", ".txt", ".json", ".yaml", ".yml",
 
 
 def rules_dir() -> str:
-    """内置规则包目录(dev/frozen 经 paths 分发一致)."""
-    return os.path.join(builtin_plugins_dir(), "hwcheck", "rules")
+    """内置规则包目录(相对本文件定位, 不依赖插件目录名)."""
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "rules")
 
 
 def _compile(pattern: str, where: str) -> re.Pattern:

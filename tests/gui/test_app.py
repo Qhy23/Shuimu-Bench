@@ -35,7 +35,7 @@ def test_main_window_structure(qtbot, tmp_path):
     assert not window.tabs.isTabVisible(2)          # 校园: 未启用隐藏
     assert not window.tabs.isTabVisible(3)          # AI: 未启用隐藏
     # 左栏插件面板: 内置插件全部列出(含未启用)
-    assert window.plugin_tree.topLevelItemCount() == 5
+    assert window.plugin_tree.topLevelItemCount() == 4
     storage.close()
 
 

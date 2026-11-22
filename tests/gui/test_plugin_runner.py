@@ -1,5 +1,7 @@
 """plugin_runner 与文件页插件菜单测试(offscreen, 不真实 exec 参数框)."""
 
+from pathlib import Path
+
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -8,6 +10,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
+from shuimu.core import pluginman
 from shuimu.core.pluginapi import finding, make_report
 from shuimu.core.pluginman import parse_manifest
 from shuimu.core.storage import Storage
@@ -19,6 +22,7 @@ from shuimu.gui.plugin_runner import (
     PluginRunDialog,
     _severity_color,
 )
+from tests.plugin_util import make_plugin_dir
 
 
 def manifest_with(params, applies_to=("dir",)):
@@ -157,16 +161,19 @@ class TestMainWindowSmoke:
 
     def test_plugin_request_cancelled_logs(self, qtbot, tmp_path, monkeypatch):
         """参数框取消 -> 留痕 cancelled, 状态栏提示已取消."""
+        # hwcheck 移出发现后用外部合成插件冒烟
+        # (external_plugins_dir 已由 conftest autouse 隔离到 tmp)
+        make_plugin_dir(Path(pluginman.external_plugins_dir()), "smoke")
         storage = Storage(str(tmp_path / "ui.db"))
         window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
                             links_path=str(tmp_path / "links.yaml"))
         qtbot.addWidget(window)
         monkeypatch.setattr("shuimu.gui.plugin_runner.PluginRunDialog.exec",
                             lambda self: 0)   # 0 = Rejected
-        window._on_plugin_requested("hwcheck", [str(tmp_path)])
+        window._on_plugin_requested("smoke", [str(tmp_path)])
         assert "已取消" in window.statusBar().currentMessage()
         op = storage.list_operations(1)[0]
-        assert op["action"] == "plugin:hwcheck"
+        assert op["action"] == "plugin:smoke"
         assert op["status"] == "cancelled"
         storage.close()
 

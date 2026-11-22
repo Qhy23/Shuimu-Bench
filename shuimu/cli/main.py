@@ -22,7 +22,7 @@
   python cli.py add-link 网络学堂 https://learn.tsinghua.edu.cn --group 课堂资源
   python cli.py open-link 网络学堂
   python cli.py plugins
-  python cli.py plugin-run hwcheck --path ./hw3 --set rules=strict
+  python cli.py plugin-run <插件id> --path ./hw3 --set K=V
   python cli.py campus-login            (交互输入学号密码; 需先 plugin-enable campus)
   python cli.py campus-status
   python cli.py learn-refresh           (需先 plugin-enable learn 并校园登录)

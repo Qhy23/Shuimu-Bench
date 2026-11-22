@@ -270,6 +270,14 @@ class TestDiscover:
         (dirs[0] / "notaplugin").mkdir(parents=True)
         assert not make_manager(dirs).records()
 
+    def test_underscore_dir_skipped(self, dirs):
+        """_ 前缀目录跳过发现(源码保留但不加载, hwcheck 移出入口的机制)."""
+        make_plugin(dirs[0], "_retired")
+        make_plugin(dirs[0], "alpha")
+        manager = make_manager(dirs)
+        assert [m.id for m in manager.catalog()] == ["alpha"]
+        assert manager.get("_retired") is None
+
     def test_corrupt_manifest_broken(self, dirs):
         """manifest YAML 损坏标记 broken, 不抛异常."""
         directory = dirs[0] / "bad"

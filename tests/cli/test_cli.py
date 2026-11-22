@@ -21,6 +21,7 @@ from shuimu.core.learn import (
 from shuimu.core.campus_net import MemoryTransport
 from shuimu.core.config import DEFAULTS
 from shuimu.core.storage import Storage
+from tests.core.test_controller_plugins import make_demo_plugin
 from tests.core.test_campus import (
     CALLBACK_URL,
     LOGIN_PAGE,
@@ -86,14 +87,6 @@ def semester(monkeypatch):
     cfg = deepcopy(DEFAULTS)
     cfg["schedule"]["semester_start"] = "2026-09-14"
     cfg["schedule"]["week_count"] = 18
-    monkeypatch.setattr("shuimu.core.controller.load_config", lambda: cfg)
-
-
-@pytest.fixture()
-def trash_cfg(tmp_path, monkeypatch):
-    """隔离的回收站目录配置(rm 等删除动作不落真实系统回收站)."""
-    cfg = deepcopy(DEFAULTS)
-    cfg["fileops"]["trash_dir"] = str(tmp_path / "trash")
     monkeypatch.setattr("shuimu.core.controller.load_config", lambda: cfg)
 
 
@@ -297,125 +290,6 @@ class TestOrganizeCommand:
         assert (target / "文档" / "a.pdf").exists()
         _, log = run(capsys, db, "log")
         assert "organize" in log
-
-
-class TestFileCommands:
-    """文件操作子命令(cp/mv/rm/rename/mkdir/undo/import-dir)."""
-
-    def test_cp_and_mv(self, capsys, db, tmp_path):
-        """cp 落副本源保留, mv 源消失."""
-        dst = tmp_path / "dst"
-        dst.mkdir()
-        src = tmp_path / "a.txt"
-        src.write_text("x")
-        code, _out = run(capsys, db, "cp", str(src), str(dst))
-        assert code == 0 and (dst / "a.txt").exists() and src.exists()
-        code, _out = run(capsys, db, "mv", str(src), str(dst))
-        assert code == 0 and not src.exists()
-
-    def test_cp_conflict_default_rename(self, capsys, db, tmp_path):
-        """默认策略: 重名自动加 _1."""
-        dst = tmp_path / "dst"
-        dst.mkdir()
-        (dst / "a.txt").write_text("old")
-        src = tmp_path / "a.txt"
-        src.write_text("new")
-        code, _out = run(capsys, db, "cp", str(src), str(dst))
-        assert code == 0
-        assert (dst / "a_1.txt").read_text() == "new"
-        assert (dst / "a.txt").read_text() == "old"
-
-    def test_cp_on_conflict_skip(self, capsys, db, tmp_path):
-        """skip: 全部冲突 -> 失败退出 2, 目标不动."""
-        dst = tmp_path / "dst"
-        dst.mkdir()
-        (dst / "a.txt").write_text("old")
-        src = tmp_path / "a.txt"
-        src.write_text("new")
-        code, _out, err = run_full(capsys, db, "cp", str(src), str(dst),
-                                   "--on-conflict", "skip")
-        assert code == 2 and "已跳过全部项目" in err
-        assert (dst / "a.txt").read_text() == "old"
-
-    @pytest.mark.usefixtures("trash_cfg")
-    def test_cp_on_conflict_overwrite(self, capsys, db, tmp_path):
-        """overwrite: 旧文件入隔离回收站, 新内容落位."""
-        dst = tmp_path / "dst"
-        dst.mkdir()
-        (dst / "a.txt").write_text("old")
-        src = tmp_path / "a.txt"
-        src.write_text("new")
-        code, _out = run(capsys, db, "cp", str(src), str(dst),
-                          "--on-conflict", "overwrite")
-        assert code == 0
-        assert (dst / "a.txt").read_text() == "new"
-        assert (tmp_path / "trash" / "files" / "a.txt").read_text() == "old"
-
-    def test_cp_dst_missing(self, capsys, db, tmp_path):
-        """目标目录不存在 -> 失败退出 2."""
-        f = tmp_path / "a.txt"
-        f.write_text("x")
-        code, _out, err = run_full(capsys, db, "cp", str(f),
-                                   str(tmp_path / "no-such-dir"))
-        assert code == 2 and "目标目录不存在" in err
-
-    @pytest.mark.usefixtures("trash_cfg")
-    def test_rm_confirm_then_yes(self, capsys, db, tmp_path, monkeypatch):
-        """默认交互确认, 拒绝不动作; --yes 直接移入回收站."""
-        f = tmp_path / "a.txt"
-        f.write_text("x")
-        monkeypatch.setattr("builtins.input", lambda _p: "n")
-        code, _out, err = run_full(capsys, db, "rm", str(f))
-        assert code == 2 and f.exists() and "已取消" in err
-        code, _out = run(capsys, db, "rm", str(f), "--yes")
-        assert code == 0 and not f.exists()
-
-    def test_rename_and_mkdir(self, capsys, db, tmp_path):
-        """rename 同目录改名; mkdir 缺省名重名自动加 _1."""
-        f = tmp_path / "a.txt"
-        f.write_text("x")
-        code, _out = run(capsys, db, "rename", str(f), "b.txt")
-        assert code == 0 and (tmp_path / "b.txt").exists()
-        code, _out = run(capsys, db, "mkdir", str(tmp_path), "资料")
-        assert code == 0 and (tmp_path / "资料").is_dir()
-        code, _out = run(capsys, db, "mkdir", str(tmp_path), "资料")
-        assert code == 0 and (tmp_path / "资料_1").is_dir()
-
-    @pytest.mark.usefixtures("trash_cfg")
-    def test_undo_in_repl(self, capsys, db, tmp_path, monkeypatch):
-        """undo 须在同一会话(REPL)内: rm 后 undo 文件恢复."""
-        f = tmp_path / "a.txt"
-        f.write_text("x")
-        inputs = iter([f"rm {f} --yes", "undo", "exit"])
-        monkeypatch.setattr("builtins.input", lambda _: next(inputs))
-        code = main(["--db", db])
-        out = capsys.readouterr().out
-        assert code == 0 and f.exists()
-        assert "已撤销删除" in out
-
-    def test_undo_single_shot_empty(self, capsys, db):
-        """单次调用(独立进程)撤销栈为空 -> 失败退出 2."""
-        code, _out, err = run_full(capsys, db, "undo")
-        assert code == 2 and "没有可撤销的操作" in err
-
-    def test_import_dir(self, capsys, db, tmp_path):
-        """import-dir: 递归建虚拟文件夹并登记文件索引."""
-        run(capsys, db, "add-course", "AI 编程")
-        root = tmp_path / "hw"
-        (root / "sub").mkdir(parents=True)
-        (root / "a.pdf").write_text("x")
-        (root / "sub" / "b.pdf").write_text("y")
-        code, out = run(capsys, db, "import-dir", "1", str(root))
-        assert code == 0 and "导入" in out
-        code, out = run(capsys, db, "resources", "1")
-        assert "a.pdf" in out and "b.pdf" in out
-
-    def test_import_dir_not_found(self, capsys, db, tmp_path):
-        """课程或目录不存在 -> 失败退出 2."""
-        run(capsys, db, "add-course", "AI 编程")
-        code, _out, _err = run_full(capsys, db, "import-dir", "9",
-                                     str(tmp_path))
-        assert code == 2
 
 
 class TestScheduleCommands:
@@ -666,8 +540,7 @@ class TestReplCompletion:
         assert opts["links"] == ["-h", "--help"]
 
 
-@pytest.fixture()
-def plugins_isolated(tmp_path, monkeypatch):
+def _isolate_plugins(tmp_path, monkeypatch):
     """插件状态与外部目录隔离到 tmp(内置目录仍用真实仓库插件)."""
     monkeypatch.setattr("shuimu.core.pluginman.default_plugins_state_path",
                         lambda: str(tmp_path / "plugins.yaml"))
@@ -675,28 +548,50 @@ def plugins_isolated(tmp_path, monkeypatch):
                         lambda: str(tmp_path / "ext-plugins"))
 
 
+@pytest.fixture()
+def plugins_isolated(tmp_path, monkeypatch):
+    """插件状态与外部目录隔离到 tmp(内置目录仍用真实仓库插件)."""
+    _isolate_plugins(tmp_path, monkeypatch)
+
+
+@pytest.fixture()
+def demo_plugin(tmp_path, monkeypatch):
+    """隔离目录 + 一个外部 demo 检查插件(目录含 report.pdf 报 ok).
+
+    hwcheck 移出发现后 (2026-11-21) 的 CLI 框架测试替身; 插件体与
+    controller 插件测试共用 (tests/core/test_controller_plugins.py).
+    """
+    _isolate_plugins(tmp_path, monkeypatch)
+    make_demo_plugin(tmp_path / "ext-plugins")
+    return "demo"
+
+
 @pytest.mark.usefixtures("plugins_isolated")
 class TestPluginCommands:
     """插件相关子命令."""
 
-    def test_plugins_list_contains_hwcheck(self, capsys, db):
-        """plugins 列出内置 hwcheck 且状态可用."""
+    @pytest.mark.usefixtures("demo_plugin")
+    def test_plugins_list_builtin_and_external(self, capsys, db):
+        """plugins 列出内置服务插件与外部 demo(可用)."""
         code, out = run(capsys, db, "plugins")
         assert code == 0
-        assert "hwcheck" in out and "作业提交自查" in out and "内置" in out
+        assert "campus" in out and "内置" in out
+        assert "demo" in out and "演示检查" in out and "外部" in out
 
+    @pytest.mark.usefixtures("demo_plugin")
     def test_plugin_run_ok(self, capsys, db, tmp_path):
         """合规目录运行退出 0, 输出含检查摘要."""
         (tmp_path / "report.pdf").write_bytes(b"%PDF-1.4")
-        code, out = run(capsys, db, "plugin-run", "hwcheck",
+        code, out = run(capsys, db, "plugin-run", "demo",
                         "--path", str(tmp_path))
         assert code == 0
-        assert "作业提交自查" in out and "检查" in out
+        assert "演示检查" in out and "找到 report.pdf" in out
 
+    @pytest.mark.usefixtures("demo_plugin")
     def test_plugin_run_findings_exit_2(self, capsys, db, tmp_path):
         """缺必交文件退出 2, 报告行含错误标记."""
         (tmp_path / "note.txt").write_text("x", encoding="utf-8")
-        code, out, _err = run_full(capsys, db, "plugin-run", "hwcheck",
+        code, out, _err = run_full(capsys, db, "plugin-run", "demo",
                                    "--path", str(tmp_path))
         assert code == 2
         assert "缺少必交文件" in out
@@ -707,23 +602,25 @@ class TestPluginCommands:
                                    "--path", str(tmp_path))
         assert code == 2 and "不存在" in err
 
+    @pytest.mark.usefixtures("demo_plugin")
     def test_plugin_run_bad_set_form(self, capsys, db, tmp_path):
         """--set 缺 = 退出 2."""
-        code, _out, err = run_full(capsys, db, "plugin-run", "hwcheck",
+        code, _out, err = run_full(capsys, db, "plugin-run", "demo",
                                    "--path", str(tmp_path), "--set", "novalue")
         assert code == 2 and "K=V" in err
 
+    @pytest.mark.usefixtures("demo_plugin")
     def test_disable_enable_roundtrip(self, capsys, db, tmp_path):
         """disable/enable 往返, 留痕含 plugin_disable."""
-        assert run(capsys, db, "plugin-disable", "hwcheck")[0] == 0
+        assert run(capsys, db, "plugin-disable", "demo")[0] == 0
         code, out = run(capsys, db, "plugins")
         assert "已禁用" in out
         (tmp_path / "report.pdf").write_bytes(b"%PDF-1.4")
-        code, _out, err = run_full(capsys, db, "plugin-run", "hwcheck",
+        code, _out, err = run_full(capsys, db, "plugin-run", "demo",
                                    "--path", str(tmp_path))
         assert code == 2 and "已禁用" in err
-        assert run(capsys, db, "plugin-enable", "hwcheck")[0] == 0
-        assert run(capsys, db, "plugin-run", "hwcheck",
+        assert run(capsys, db, "plugin-enable", "demo")[0] == 0
+        assert run(capsys, db, "plugin-run", "demo",
                    "--path", str(tmp_path))[0] == 0
         code, out = run(capsys, db, "log")
         assert "plugin_disable" in out and "plugin_enable" in out

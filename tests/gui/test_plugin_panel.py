@@ -1,7 +1,11 @@
 """左栏插件面板与页签显隐测试(offscreen, 真 MainWindow + 隔离插件状态)."""
 
+from pathlib import Path
+
+from shuimu.core import pluginman
 from shuimu.core.storage import Storage
 from shuimu.gui.main_window import MainWindow
+from tests.plugin_util import make_plugin_dir
 
 
 def make_window(qtbot, tmp_path):
@@ -28,12 +32,15 @@ class TestPluginPanel:
     """面板列出全部插件与状态."""
 
     def test_all_builtin_listed(self, qtbot, tmp_path):
-        """内置四插件全部在列; 未启用项灰显且按钮为\"启用\"."""
+        """内置四服务插件在列; 外部 read 插件默认启用(按钮为\"禁用\")."""
+        # hwcheck 移出发现后, 默认启用的 read 插件用外部合成件代表
+        # (external_plugins_dir 已由 conftest autouse 隔离到 tmp)
+        make_plugin_dir(Path(pluginman.external_plugins_dir()), "demo",
+                        manifest={"name": "演示插件"})
         window, storage = make_window(qtbot, tmp_path)
         buttons = panel_buttons(window)
-        assert set(buttons) == {"hwcheck", "campus", "learn", "cloud",
-                               "ai"}
-        assert buttons["hwcheck"] == "禁用"      # read 插件默认启用
+        assert set(buttons) == {"demo", "campus", "learn", "cloud", "ai"}
+        assert buttons["demo"] == "禁用"        # read 插件默认启用
         assert buttons["campus"] == "启用"
         assert buttons["learn"] == "启用"
         assert buttons["cloud"] == "启用"
