@@ -9,6 +9,7 @@ from PySide6.QtCore import QDate, QTime
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QPushButton, QWidget
 
+from shuimu.core.actions import ActionResult
 from shuimu.gui import schedule_view, theme
 from shuimu.core.config import DEFAULTS
 from shuimu.core.controller import Controller
@@ -208,6 +209,66 @@ class TestImportCourses:
             schedule_view.QMessageBox, "question",
             staticmethod(lambda *a, **k: schedule_view.QMessageBox.StandardButton.No))
         tab._import_courses()
+        assert yaml_path.read_text(encoding="utf-8") == before
+
+
+class TestFetchCalendar:
+    """从信息门户拉取教学日历 (campus 会话在线链路的 GUI 入口)."""
+
+    def test_button_present(self, sched_env):
+        """导航行含"从门户拉取"按钮, 点击即触发拉取流程."""
+        _ctl, tab, _yaml = sched_env
+        assert isinstance(tab.fetch_btn, QPushButton)
+        assert tab.fetch_btn.text() == "从门户拉取..."
+
+    def test_fetch_calls_action(self, sched_env, monkeypatch):
+        """确认后调 controller 动作, 成功不弹警告."""
+        warnings = []
+        monkeypatch.setattr(schedule_view, "warn",
+                            lambda _p, title, _text: warnings.append(title))
+        ctl, tab, _yaml = sched_env
+        monkeypatch.setattr(
+            schedule_view.QMessageBox, "question",
+            staticmethod(
+                lambda *a, **k: schedule_view.QMessageBox.StandardButton.Yes))
+        called = []
+        monkeypatch.setattr(ctl, "campus_calendar_import",
+                            lambda: called.append(1)
+                            or ActionResult(True, "已拉取课程 2 条", {}))
+        tab._fetch_calendar()
+        assert called == [1]
+        assert not warnings
+
+    def test_fetch_failure_warns_and_releases_flag(self, sched_env,
+                                                   monkeypatch):
+        """动作失败: 弹警告且自写标志复位(watcher 不被误吞)."""
+        warnings = []
+        monkeypatch.setattr(schedule_view, "warn",
+                            lambda _p, title, _text: warnings.append(title))
+        ctl, tab, _yaml = sched_env
+        monkeypatch.setattr(
+            schedule_view.QMessageBox, "question",
+            staticmethod(
+                lambda *a, **k: schedule_view.QMessageBox.StandardButton.Yes))
+        monkeypatch.setattr(ctl, "campus_calendar_import",
+                            lambda: ActionResult(False, "校园插件未启用", {}))
+        tab._fetch_calendar()
+        assert warnings == ["拉取失败"]
+        assert not tab._self_write
+
+    def test_fetch_cancelled_no_action(self, sched_env, monkeypatch):
+        """确认框选否: 不调用动作, 文件不动."""
+        ctl, tab, yaml_path = sched_env
+        before = yaml_path.read_text(encoding="utf-8")
+        monkeypatch.setattr(
+            schedule_view.QMessageBox, "question",
+            staticmethod(
+                lambda *a, **k: schedule_view.QMessageBox.StandardButton.No))
+        called = []
+        monkeypatch.setattr(ctl, "campus_calendar_import",
+                            lambda: called.append(1))
+        tab._fetch_calendar()
+        assert not called
         assert yaml_path.read_text(encoding="utf-8") == before
 
 

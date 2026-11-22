@@ -399,6 +399,7 @@ class ScheduleTab(QWidget):
         self.week_btn.setToolTip("点击跳转到指定周次")
         self.today_btn = QPushButton("回到今天", panel)
         self.import_btn = QPushButton("导入课程...", panel)
+        self.fetch_btn = QPushButton("从门户拉取...", panel)
         self.add_btn = QPushButton("添加日程...", panel)
         self.add_btn.setProperty("primary", True)
         self.prev_btn.clicked.connect(lambda: self._shift_week(-1))
@@ -406,6 +407,7 @@ class ScheduleTab(QWidget):
         self.week_btn.clicked.connect(self._pick_week)
         self.today_btn.clicked.connect(self._go_today)
         self.import_btn.clicked.connect(self._import_courses)
+        self.fetch_btn.clicked.connect(self._fetch_calendar)
         self.add_btn.clicked.connect(self._add_manual)
         nav.addWidget(self.prev_btn)
         nav.addWidget(self.week_btn)
@@ -413,6 +415,7 @@ class ScheduleTab(QWidget):
         nav.addStretch(1)
         nav.addWidget(self.today_btn)
         nav.addWidget(self.import_btn)
+        nav.addWidget(self.fetch_btn)
         nav.addWidget(self.add_btn)
         layout.addLayout(nav)
 
@@ -668,6 +671,29 @@ class ScheduleTab(QWidget):
         elif result.detail.get("warnings"):
             warn(self, "导入完成(部分条目有提示)",
                   result.message + "\n\n" + "\n".join(result.detail["warnings"]))
+        self._render_all()
+
+    def _fetch_calendar(self) -> None:
+        """从信息门户在线拉取教学日历: 确认替换 courses 段 -> 写回.
+
+        需启用校园插件并已登录 (campus 会话), 动作语义与手动导入一致;
+        网络调用为同步执行(网络慢时界面短暂冻结, 与校园页签一致).
+        """
+        current = self.controller.schedule_snapshot()
+        answer = QMessageBox.question(
+            self, "从门户拉取课程",
+            f"将用信息门户教学日历替换课程数据(现 {len(current.courses)} 条),\n"
+            "手动事件与待办不受影响. 继续?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._self_write = True
+        result = self.controller.campus_calendar_import()
+        if not result.ok:
+            self._self_write = False
+            warn(self, "拉取失败", result.message)
+        elif result.detail.get("warnings"):
+            warn(self, "拉取完成(部分条目有提示)",
+                 result.message + "\n\n" + "\n".join(result.detail["warnings"]))
         self._render_all()
 
     def _mutate(self, action) -> None:
