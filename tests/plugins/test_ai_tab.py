@@ -1,15 +1,25 @@
 """ai_tab 测试: 三态页签/配置/流式对话/会话切换(offscreen, 假 controller)."""
 
 from types import SimpleNamespace
+import queue
+import threading
+import time
 
 import pytest
 from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import QDialog
 
-from shuimu.core.controller import ActionResult
+from shuimu.core import ai_actions
+from shuimu.core.ai import AiError
+from shuimu.core.ai_actions import SYSTEM_PROMPT
+from shuimu.core.controller import ActionResult, Controller
+from shuimu.core.storage import Storage
+from shuimu.gui import theme
 from shuimu.plugins.ai.ai_tab import (
     PAGE_CONFIG,
     PAGE_DISABLED,
     PAGE_MAIN,
+    AiHistoryDialog,
     AiTab,
 )
 
@@ -83,16 +93,21 @@ class FakeAiController:
                                "kind": "file", "chars": 10,
                                "truncated": False, "skipped": ""}]})
 
-    def ai_history(self):
+    def ai_history(self, limit=20):
         """历史替身."""
+        del limit
         return ActionResult(True, "n 个会话", {"sessions": self.sessions})
 
     def ai_clear_history(self, session_id=None):
-        """清除替身."""
-        del session_id
+        """清除替身: 按真实语义支持单会话或全部."""
         self.cleared += 1
-        self.sessions = []
-        self.messages = {}
+        if session_id is None:
+            self.sessions = []
+            self.messages = {}
+        else:
+            self.sessions = [row for row in self.sessions
+                             if row["id"] != session_id]
+            self.messages.pop(session_id, None)
         return ActionResult(True, "已清除", {"removed": 1})
 
     def set_plugin_enabled(self, plugin_id, enabled, confirm=None):
@@ -110,7 +125,15 @@ def tab(qtbot):
     """已配置主视图态的页签 + 替身 controller."""
     ctl = FakeAiController(configured=True)
     widget = AiTab(ctl)
+    widget._worker_controller_factory = lambda: (ctl, None)
     qtbot.addWidget(widget)
+    original_send = widget._send
+
+    def send_and_wait():
+        original_send()
+        qtbot.waitUntil(lambda: not widget._ask_running, timeout=5000)
+
+    widget._send = send_and_wait
     return widget, ctl
 
 
@@ -136,12 +159,81 @@ class TestStates:
         widget, _ctl = tab
         assert widget.stack.currentIndex() == PAGE_MAIN
 
+    def test_settings_returns_to_config(self, tab):
+        """已配置问答页可返回配置页, 配置内容保持可编辑."""
+        widget, _ctl = tab
+        widget.settings_button.click()
+        assert widget.stack.currentIndex() == PAGE_CONFIG
+        assert widget.base_url_edit.isEnabled()
+        assert widget.model_edit.isEnabled()
+        assert widget.key_edit.isEnabled()
+
     def test_course_choices_filled(self, tab):
         """上下文下拉含 不附带/全部课程/各课程."""
         widget, _ctl = tab
         labels = [widget.context_box.itemText(i)
                   for i in range(widget.context_box.count())]
         assert labels == ["不附带", "全部课程", "高数", "AI 编程"]
+
+
+def test_profile_switch_and_save_as(qtbot, tmp_path, monkeypatch):
+    """配置页可切换已有组并另存新组, 当前组同步更新."""
+    storage = Storage(str(tmp_path / "profiles.db"))
+    ctl = Controller(storage, schedule_path=str(tmp_path / "s.yaml"),
+                     links_path=str(tmp_path / "l.yaml"),
+                     plugins_state_path=str(tmp_path / "plugins.yaml"),
+                     external_plugins_dir=str(tmp_path / "ext"),
+                     ai_config_path=str(tmp_path / "ai.json"))
+    store = ctl._ai_store()
+    store.save_profile("A", {"base_url": "https://a.example/v1", "model": "a",
+                             "api_key": "key-a"})
+    store.save_profile("B", {"base_url": "https://b.example/v1", "model": "b"},
+                       activate=False)
+    widget = AiTab(ctl)
+    qtbot.addWidget(widget)
+    widget._show_config()
+    widget.profile_box.setCurrentText("B")
+    assert widget.base_url_edit.text() == "https://b.example/v1"
+    assert widget.model_edit.text() == "b"
+    assert ctl.ai_status().detail["active_profile"] == "B"
+    monkeypatch.setattr("shuimu.plugins.ai.ai_tab.QInputDialog.getText",
+                        lambda *_args, **_kwargs: ("C", True))
+    widget.key_edit.setText("key-c")
+    widget._save_profile_as()
+    detail = ctl.ai_status().detail
+    assert detail["active_profile"] == "C"
+    assert detail["model"] == "b"
+    assert set(detail["profiles"]) == {"A", "B", "C"}
+    storage.close()
+
+
+def test_delete_profile_updates_config_page(qtbot, tmp_path, monkeypatch):
+    """删除当前配置组后配置页回退到剩余组."""
+    storage = Storage(str(tmp_path / "profiles-delete.db"))
+    ctl = Controller(storage, schedule_path=str(tmp_path / "s.yaml"),
+                     links_path=str(tmp_path / "l.yaml"),
+                     plugins_state_path=str(tmp_path / "plugins.yaml"),
+                     external_plugins_dir=str(tmp_path / "ext"),
+                     ai_config_path=str(tmp_path / "ai.json"))
+    store = ctl._ai_store()
+    store.save_profile("A", {"model": "a"})
+    store.save_profile("B", {"model": "b"}, activate=False)
+    widget = AiTab(ctl)
+    qtbot.addWidget(widget)
+    widget._show_config()
+    monkeypatch.setattr("shuimu.plugins.ai.ai_tab._confirm",
+                        lambda *_args, **_kwargs: True)
+    widget._delete_profile()
+    assert ctl.ai_status().detail["active_profile"] == "B"
+    assert widget.profile_box.currentText() == "B"
+    storage.close()
+
+
+def test_system_prompt_restricts_formula_delimiters():
+    """共享提示词只允许 $ 公式环境, 禁止当前无法渲染的 \\[ \\] 形式."""
+    assert "$...$" in SYSTEM_PROMPT
+    assert "$$...$$" in SYSTEM_PROMPT
+    assert "不要使用 \\[...\\]" in SYSTEM_PROMPT
 
 
 class TestEnableAndConfig:
@@ -191,10 +283,28 @@ class TestChat:
         assert ctl.ask_calls[0][0] == "什么是特征值"
         assert ctl.ask_calls[0][4] is False    # 默认不深度思考
         text = widget.chat_browser.toPlainText()
-        assert "什么是特征值" in text and "我" in text
+        assert "什么是特征值" in text and "你" in text
+        assert "水木 AI" in text
         assert "第一段第二段" in text
         assert widget.input_edit.toPlainText() == ""
         assert widget.session_box.count() == 2   # 新对话 + 1 个会话
+
+    def test_drain_stops_when_job_cleared_mid_loop(self, tab):
+        """finished 在追加文本的 processEvents 中到达后不再访问空 job."""
+        widget, _ctl = tab
+        job = SimpleNamespace(_events=queue.Queue())
+        job._events.put(("delta", "第一段"))
+        job._events.put(("delta", "第二段"))
+        widget._ask_job = job
+        seen = []
+
+        def finish_after_first(piece):
+            seen.append(piece)
+            widget._ask_job = None      # 模拟 _ask_finished 已清空引用
+
+        widget._on_delta = finish_after_first
+        widget._drain_ask_events()      # 旧实现在第二个事件处 AttributeError
+        assert seen == ["第一段"]
 
     def test_tokens_accumulate_and_reset(self, tab):
         """tokens 常驻输入区下方: 逐轮累计, 新对话清零, 可配窗口上限."""
@@ -208,6 +318,17 @@ class TestChat:
         assert "累计 84 tokens" in widget.tokens_label.text()
         widget._new_chat()
         assert widget.tokens_label.text() == ""
+
+    def test_tokens_missing_usage_not_reported_as_zero(self, tab):
+        """服务端无 usage 时显示未提供, 不把未知用量误写成 0."""
+        widget, ctl = tab
+        ctl.ai_ask = lambda *args, **kwargs: ActionResult(True, "已回答", {
+            "answer": "答", "session_id": 99, "usage": {},
+            "context_items": []})
+        widget.input_edit.setPlainText("问")
+        widget._send()
+        assert widget.tokens_label.text() == "用量未提供"
+        assert widget._session_tokens == 0
 
     def test_thinking_inline_toggle(self, tab):
         """思考内嵌该轮回答前: 默认收起锚点行, 点击展开/再收起."""
@@ -225,6 +346,19 @@ class TestChat:
         assert "先想想" not in widget.chat_browser.toPlainText()
         assert "思考过程 (3 字)" in widget.chat_browser.toPlainText()
 
+    def test_thinking_answer_starts_separate_paragraph(self, tab):
+        """收起/展开思考区后回答另起段, 不与思考标签或内容同行."""
+        widget, _ctl = tab
+        widget.think_check.setChecked(True)
+        widget.input_edit.setPlainText("题")
+        widget._send()
+        text = widget.chat_browser.toPlainText()
+        assert "思考过程 (3 字)\n\n第一段第二段" in text
+        widget._on_anchor(QUrl("think:0"))
+        assert "先想想\n\n第一段第二段" in widget.chat_browser.toPlainText()
+        html = widget.chat_browser.toHtml()
+        assert theme.tokens().accent_hover in html
+
     def test_math_rendered(self, tab):
         """行内/行间公式经轻量转换渲染, 无占位符残留."""
         widget, ctl = tab
@@ -235,6 +369,43 @@ class TestChat:
         assert "π" in widget.chat_browser.toPlainText()
         assert "r<sup>2</sup>" in html or "font-weight:700" in html
         assert "\u2063" not in widget.chat_browser.toPlainText()
+        del ctl.ask_answer
+
+    def test_many_formulas_leave_no_placeholders(self, tab):
+        """多公式与跨轮渲染后, F28/F29 等占位符不会残留."""
+        widget, ctl = tab
+        ctl.ask_answer = " ".join(f"$x_{{{i}}}$" for i in range(1, 36))
+        widget.input_edit.setPlainText("公式")
+        widget._send()
+        text = widget.chat_browser.toPlainText()
+        assert "F28" not in text and "F29" not in text
+        assert "⁣" not in text
+        for i in range(1, 36):
+            assert f"x{i}" in text
+        ctl.ask_answer = "第二轮 $y_{42}$"
+        widget.input_edit.setPlainText("再问")
+        widget._send()
+        assert "y42" in widget.chat_browser.toPlainText()
+        assert "⁣" not in widget.chat_browser.toPlainText()
+        del ctl.ask_answer
+
+    def test_long_complex_formula_sequence_has_no_placeholders(self, tab):
+        """含分数/中文说明的长公式序列后半段不再被旧文档边界跳过."""
+        widget, ctl = tab
+        ctl.ask_answer = ("前 $a$ 后 " + " ".join(
+            f"$\\frac{{x_{{{i}}}}}{{y_{{{i}}}}}$" for i in range(1, 50)))
+        widget.input_edit.setPlainText("公式")
+        widget._send()
+        text = widget.chat_browser.toPlainText()
+        assert "⁣" not in text
+        assert "(x49)/(y49)" in text
+        ctl.ask_answer = ("前 $a$ 后 " + " ".join(
+            f"$x_{{{i}}} + \\text{{中文说明}} $" for i in range(1, 50)))
+        widget.input_edit.setPlainText("再问")
+        widget._send()
+        text = widget.chat_browser.toPlainText()
+        assert "⁣" not in text
+        assert "x49 + 中文说明" in text
         del ctl.ask_answer
 
     def test_answer_rendered_as_markdown(self, tab):
@@ -251,6 +422,91 @@ class TestChat:
         assert "q1" in widget.chat_browser.toPlainText()   # 首轮仍在
         del ctl.ask_answer
 
+def test_background_ask_uses_independent_storage(qtbot, tmp_path):
+    """真实 SQLite 下后台整理资料不跨线程复用主连接."""
+    storage = Storage(str(tmp_path / "thread.db"))
+    ctl = Controller(storage, schedule_path=str(tmp_path / "s.yaml"),
+                     links_path=str(tmp_path / "l.yaml"),
+                     plugins_state_path=str(tmp_path / "plugins.yaml"),
+                     external_plugins_dir=str(tmp_path / "ext"),
+                     ai_config_path=str(tmp_path / "ai.json"))
+    cid = storage.ensure_default_course()
+    source = tmp_path / "资料.txt"
+    source.write_text("课程资料", encoding="utf-8")
+    storage.add_resource(cid, "file", str(source))
+    ctl.plugins.set_enabled("ai", True)
+    ctl._ai_store().save_profile("测试", {"base_url": "u", "model": "m"})
+    widget = AiTab(ctl)
+    qtbot.addWidget(widget)
+
+    class FailingTransport:
+        """在模型调用阶段返回可控失败, 不发生网络请求."""
+
+        def post_json(self, *_args, **_kwargs):
+            """非流式请求同样返回可控网络失败."""
+            raise AiError("network", "模拟网络不可用")
+
+        def post_stream(self, *_args, **_kwargs):
+            """流式请求返回可控网络失败, 不联网."""
+            raise AiError("network", "模拟网络不可用")
+
+    ctl._ai_transport_factory = FailingTransport
+    built = []
+    original_build = ai_actions.build_context
+
+    def record_build(*args, **kwargs):
+        result = original_build(*args, **kwargs)
+        built.append(result)
+        return result
+
+    ai_actions.build_context = record_build
+    try:
+        widget.context_box.setCurrentIndex(1)
+        widget.input_edit.setPlainText("问题")
+        widget._send()
+        qtbot.waitUntil(lambda: not widget._ask_running, timeout=5000)
+    finally:
+        ai_actions.build_context = original_build
+    assert built and built[0].total_chars > 0
+    assert "暂时无法访问 AI 服务" in widget.chat_browser.toPlainText()
+    storage.close()
+
+
+def test_context_build_does_not_block_ui(qtbot):
+    """附带资料整理期间主窗口可继续处理 Qt 事件, 不阻塞界面."""
+    ctl = FakeAiController(configured=True)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_ask(*_args, **_kwargs):
+        entered.set()
+        release.wait(2)
+        return ActionResult(True, "已回答", {
+            "answer": "答", "session_id": 1, "usage": {},
+            "context_items": []})
+
+    ctl.ai_ask = slow_ask
+    widget = AiTab(ctl)
+    widget._worker_controller_factory = lambda: (ctl, None)
+    qtbot.addWidget(widget)
+    widget.context_box.setCurrentIndex(1)
+    widget.input_edit.setPlainText("问")
+    widget._send()
+    assert entered.wait(1)
+    started = time.monotonic()
+    for _ in range(10):
+        qtbot.wait(5)
+    assert time.monotonic() - started < 1
+    assert widget._ask_running
+    assert widget.send_button.isEnabled() is False
+    release.set()
+    qtbot.waitUntil(lambda: not widget._ask_running, timeout=5000)
+    assert "答" in widget.chat_browser.toPlainText()
+
+
+class TestChatActions:
+    """发送失败/上下文/会话与历史管理的后续测试."""
+
     def test_send_failure_appends_note(self, tab):
         """失败: 错误消息追加在消息流内."""
         widget, ctl = tab
@@ -259,7 +515,6 @@ class TestChat:
         widget.input_edit.setPlainText("q")
         widget._send()
         assert "(鉴权失败)" in widget.chat_browser.toPlainText()
-
     def test_context_selection_all(self, tab):
         """上下文选择全部课程: course_ids 为两门课."""
         widget, ctl = tab
@@ -296,6 +551,66 @@ class TestChat:
         widget._send()
         widget._new_chat()
         assert widget.chat_browser.toPlainText() == ""
+
+    def test_history_dialog_delete_one(self, qtbot, tmp_path, monkeypatch):
+        """历史管理可单独删除选中会话, 不影响其他会话."""
+        storage = Storage(str(tmp_path / "history-one.db"))
+        ctl = Controller(storage, schedule_path=str(tmp_path / "s.yaml"),
+                         links_path=str(tmp_path / "l.yaml"),
+                         plugins_state_path=str(tmp_path / "plugins.yaml"),
+                         external_plugins_dir=str(tmp_path / "ext"),
+                         ai_config_path=str(tmp_path / "ai.json"))
+        first = storage.ai_add_round(None, "第一问", "回答一")
+        second = storage.ai_add_round(None, "第二问", "回答二")
+        dialog = AiHistoryDialog(ctl)
+        qtbot.addWidget(dialog)
+        assert dialog.session_list.count() == 2
+        dialog.session_list.setCurrentRow(0)
+        monkeypatch.setattr("shuimu.plugins.ai.ai_tab._confirm",
+                            lambda *_args, **_kwargs: True)
+        dialog._delete_selected()
+        assert dialog.session_list.count() == 1
+        remaining = ctl.ai_history().detail["sessions"]
+        assert len(remaining) == 1
+        assert remaining[0]["id"] in (first, second)
+        storage.close()
+
+    def test_delete_current_session_resets_main_view(self, tab, monkeypatch):
+        """删除当前会话后消息流与新对话状态清空, 其他历史可继续选择."""
+        widget, _ctl = tab
+        widget.input_edit.setPlainText("第一问")
+        widget._send()
+        widget.input_edit.setPlainText("第二问")
+        widget._send()
+        current_id = widget._session_id
+        assert current_id is not None
+        monkeypatch.setattr("shuimu.plugins.ai.ai_tab._confirm",
+                            lambda *_args, **_kwargs: True)
+        widget._ctl.ai_clear_history(session_id=current_id)
+        widget._session_id = None
+        widget._rounds = []
+        widget._refresh_sessions()
+        widget._rebuild_chat()
+        assert widget.chat_browser.toPlainText() == ""
+        assert widget.session_box.currentData() is None
+        assert widget.session_box.count() == 2
+
+    def test_history_dialog_open_selected(self, qtbot, tmp_path):
+        """双击或打开按钮返回选中会话 id."""
+        storage = Storage(str(tmp_path / "history-open.db"))
+        ctl = Controller(storage, schedule_path=str(tmp_path / "s.yaml"),
+                         links_path=str(tmp_path / "l.yaml"),
+                         plugins_state_path=str(tmp_path / "plugins.yaml"),
+                         external_plugins_dir=str(tmp_path / "ext"),
+                         ai_config_path=str(tmp_path / "ai.json"))
+        session_id = storage.ai_add_round(None, "可打开会话", "回答")
+        dialog = AiHistoryDialog(ctl)
+        qtbot.addWidget(dialog)
+        dialog.session_list.setCurrentRow(0)
+        dialog._open_selected()
+        assert dialog.selected_session_id == session_id
+        assert dialog.result() == QDialog.DialogCode.Accepted
+        storage.close()
 
     def test_clear_history_confirm(self, tab, monkeypatch):
         """清除历史经确认后调用并重置."""

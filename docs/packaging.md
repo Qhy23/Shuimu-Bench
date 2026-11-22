@@ -15,8 +15,8 @@
 | spec 数据 | 落点 | 用途 |
 |---|---|---|
 | `config.yaml` | `_MEIPASS/` | frozen 下 `project_root()` == `_MEIPASS`, 作为配置合并的"项目根"层 |
-| `data/schedule.example.yaml` | `_MEIPASS/data/` | 首启日程模板 |
 | `data/links.example.yaml` | `_MEIPASS/data/` | 首启链接模板 |
+| (日程无模板文件) | - | 首启由 `ensure_schedule_file` 写空骨架 (HEADER + 空三段) |
 | `shuimu/plugins/`(整目录 Tree) | `_MEIPASS/shuimu_plugins/` | 内置插件发现与按文件路径 importlib 加载 |
 | `assets/shuimu.png` | `_MEIPASS/assets/` | Linux 桌面集成备用 |
 
@@ -47,7 +47,7 @@ pip install pillow && python tools/make_icon.py
 ## CI 触发与 Release
 
 - 手动: 仓库 Actions 页 `build` -> Run workflow, 只构建与冒烟, 产物在 artifact(90 天)
-- 发版: 推 `v*` 标签(如 `v0.1.0`), 两平台构建通过后自动创建 GitHub Release 并附产物; **标签版本必须与 `APP_VERSION` 一致**, 不一致构建直接红
+- 发版: 推 `v*` 标签(如 `v0.0.1`), 两平台构建通过后自动创建 GitHub Release 并附产物; **标签版本必须与 `APP_VERSION` 一致**, 不一致构建直接红
 - 重跑发布不冲突: 已存在 Release 时改为上载覆盖(`--clobber`)
 
 ## 已知限制

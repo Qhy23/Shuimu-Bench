@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFileSystemModel,
     QHBoxLayout,
+    QHeaderView,
     QInputDialog,
     QLineEdit,
     QMenu,
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
 
 from shuimu.core.controller import Controller, detect_kind
 from shuimu.core.paths import default_workspace_root
-from shuimu.gui import dialogs, theme
+from shuimu.gui import dialogs, file_icons, theme
 from shuimu.gui.dialogs import warn
 
 
@@ -42,11 +43,12 @@ def _button(text: str, slot) -> QPushButton:
     return btn
 
 
-class CutAwareFSModel(QFileSystemModel):
-    """支持剪切置灰的文件系统模型(本页私有实例).
+class FileSystemModel(QFileSystemModel):
+    """文件系统模型(本页私有实例): 文件按后缀取图标 + 剪切置灰.
 
-    只覆盖 ForegroundRole 的只读展示, 不写模型数据; 被置灰路径集合
-    由页面在剪贴板变化时推入(set_cut_paths).
+    只覆盖 DecorationRole/ForegroundRole 的只读展示, 不写模型数据;
+    被置灰路径集合由页面在剪贴板变化时推入(set_cut_paths), 置灰色
+    取当前主题 token 的 fg_dim(主题切换后下次重绘自动跟色).
     """
 
     def __init__(self, parent=None):
@@ -73,9 +75,13 @@ class CutAwareFSModel(QFileSystemModel):
         return path in self._cut_paths
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if role == Qt.ItemDataRole.ForegroundRole:
-            if self.filePath(index) in self._cut_paths:
-                return QColor(theme.FG_DIM)
+        if (role == Qt.ItemDataRole.DecorationRole and index.column() == 0
+                and not self.isDir(index)):
+            return file_icons.file_type_icon(
+                self.filePath(index), size=16, failed=False)
+        if (role == Qt.ItemDataRole.ForegroundRole
+                and self.filePath(index) in self._cut_paths):
+            return QColor(theme.tokens().fg_dim)
         return super().data(index, role)
 
 
@@ -109,17 +115,42 @@ class FileBrowserPage(QWidget):
         row.addWidget(_button("上级", self._go_up))
         row.addWidget(_button("浏览...", self._pick_workspace_root))
         layout.addLayout(row)
-        self.file_model = CutAwareFSModel(self)
+        self._build_file_view()
+        self._build_actions()   # 直接调用以落在 pylint 的 __init__ 追溯内
+        layout.addWidget(self.file_view)
+        # 底部工具行: 主操作 + 工具小按钮(操作可发现性, 不再只依赖右键)
+        row2 = QHBoxLayout()
+        add_btn = _button("加入选中课程", self._request_add)
+        add_btn.setProperty("primary", True)
+        row2.addWidget(add_btn)
+        row2.addStretch(1)
+        undo_btn = _button("撤销", self._undo)
+        undo_btn.setProperty("tool", True)
+        row2.addWidget(undo_btn)
+        mkdir_btn = _button("新建文件夹", self._mkdir)
+        mkdir_btn.setProperty("tool", True)
+        row2.addWidget(mkdir_btn)
+        layout.addLayout(row2)
+
+    def _build_file_view(self) -> None:
+        """构建文件列表视图: 模型/列布局/排序/列显隐/交互模式."""
+        self.file_model = FileSystemModel(self)
         self.file_model.setRootPath("")  # 模型挂载整个文件系统, 视图定位到工作目录
         self.file_view = QTreeView(self)
         self.file_view.setModel(self.file_model)
         self.file_view.setRootIndex(self.file_model.index(self._workspace_root))
-        self.file_view.setColumnWidth(0, 260)
+        self.file_view.setColumnWidth(0, 280)
+        self.file_view.setColumnWidth(1, 80)   # Size
+        self.file_view.setColumnWidth(3, 150)  # Modified
+        header = self.file_view.header()
+        header.setStretchLastSection(True)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
         # 表头点击排序(初始按名称升序) + 表头右键列显隐; 默认隐藏"类型"列
         self.file_view.setSortingEnabled(True)
         self.file_view.sortByColumn(0, Qt.SortOrder.AscendingOrder)
         self.file_view.setColumnHidden(2, True)
-        header = self.file_view.header()
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_header_menu)
         # 多选 + 整行选中; 关闭内联编辑, 重命名一律走对话框+controller 留痕
@@ -133,9 +164,6 @@ class FileBrowserPage(QWidget):
             Qt.ContextMenuPolicy.CustomContextMenu)
         self.file_view.customContextMenuRequested.connect(self._show_context_menu)
         self.file_view.doubleClicked.connect(self._on_double_clicked)
-        self._build_actions()
-        layout.addWidget(self.file_view)
-        layout.addWidget(_button("加入选中课程", self._request_add))
 
     @property
     def workspace_root(self) -> str:

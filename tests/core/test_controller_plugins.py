@@ -49,8 +49,6 @@ def make_demo_plugin(ext):
 @pytest.fixture()
 def ctl_ext(tmp_path, monkeypatch):
     """带外部插件目录的 controller: 返回 (controller, 外部目录)."""
-    monkeypatch.setattr("shuimu.core.controller.template_schedule_path",
-                        lambda: str(tmp_path / "no-such-template.yaml"))
     monkeypatch.setattr("shuimu.core.controller.template_links_path",
                         lambda: str(tmp_path / "no-such-links-template.yaml"))
     ext = tmp_path / "ext"

@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
 from shuimu.core import url_open
+from shuimu.gui import artwork as shuimu_gui_artwork
 from shuimu.gui import main_window as shuimu_app
 from shuimu.gui import theme
 from shuimu.gui.main_window import MainWindow, tree_icon_size
@@ -34,6 +35,7 @@ def test_main_window_structure(qtbot, tmp_path):
                                                           "校园", "AI"]
     assert not window.tabs.isTabVisible(2)          # 校园: 未启用隐藏
     assert not window.tabs.isTabVisible(3)          # AI: 未启用隐藏
+    assert window.title_bar.findChild(QPushButton, "settings") is not None
     # 左栏插件面板: 内置插件全部列出(含未启用)
     assert window.plugin_tree.topLevelItemCount() == 4
     storage.close()
@@ -61,7 +63,9 @@ def test_add_link_via_controller_shows_in_tree(qtbot, tmp_path):
     window.reload_courses()
     course_node = window.course_tree.topLevelItem(0)
     assert course_node.childCount() == 1
-    assert "[链接]" in course_node.child(0).text(0)
+    leaf = course_node.child(0)
+    assert "learn.tsinghua.edu.cn" in leaf.text(0)
+    assert leaf.toolTip(0) == "https://learn.tsinghua.edu.cn"
     storage.close()
 
 
@@ -228,7 +232,9 @@ def test_titlebar_log_button_opens_preview(qtbot, tmp_path):
     dialog = window._log_dialog
     assert dialog is not None and dialog.isVisible()
     assert not dialog.isModal()
-    assert "add_resource" in dialog.view.toPlainText()
+    actions = [dialog.table.item(row, 1).text()
+               for row in range(dialog.table.rowCount())]
+    assert "add_resource" in actions
     dialog.close()
     assert window._log_dialog is None  # 关闭后清引用, 可重建
     storage.close()
@@ -302,8 +308,54 @@ class TestZoom:
         storage.close()
 
 
+def test_theme_switch_refreshes_all_panels(qtbot, tmp_path, qapp,
+                                           monkeypatch):
+    """运行时切浅色后各服务页签与已打开留痕按新 token 更新."""
+    monkeypatch.setattr("shuimu.gui.theme.user_themes_dir",
+                        lambda: str(tmp_path / "themes"))
+    storage = Storage(str(tmp_path / "theme.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    window._open_log_dialog()
+    old_dialog = window._log_dialog
+    assert theme.current_name() == "dark"
+    window.set_app_theme("light")
+    assert theme.current_name() == "light"
+    assert theme.LIGHT_TOKENS.base in qapp.styleSheet()
+    assert window.ai_tab.status_label.styleSheet() == \
+        f"color: {theme.LIGHT_TOKENS.fg_dim};"
+    assert window.learn_page.refreshed_label.styleSheet() == \
+        f"color: {theme.LIGHT_TOKENS.fg_dim};"
+    assert window.cloud_page.share_label.styleSheet() == \
+        f"color: {theme.LIGHT_TOKENS.fg_dim};"
+    assert window._log_dialog is None
+    window._open_log_dialog()
+    assert window._log_dialog is not old_dialog
+    assert window._log_dialog.isVisible()
+    window._log_dialog.close()
+    window.set_app_theme("dark")
+    assert theme.current_name() == "dark"
+    storage.close()
+
+
+def test_config_theme_applied_before_panels(qtbot, tmp_path, monkeypatch):
+    """config app.theme 在主窗口构建前生效."""
+    monkeypatch.setattr("shuimu.gui.main_window.theme_name_value",
+                        lambda _cfg: "light")
+    monkeypatch.setattr("shuimu.gui.theme.user_themes_dir",
+                        lambda: str(tmp_path / "themes"))
+    storage = Storage(str(tmp_path / "config-theme.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    assert theme.current_name() == "light"
+    window.set_app_theme("dark")
+    storage.close()
+
+
 def test_tree_icons_scale_with_font(qtbot, tmp_path):
-    """课程树节点图标随全局字号放大."""
+    """课程树节点图标随全局字号放大, 不重建节点."""
     default_size = tree_icon_size()
     assert default_size == 16  # 默认 13px 字号
     storage = Storage(str(tmp_path / "icons.db"))
@@ -314,10 +366,152 @@ def test_tree_icons_scale_with_font(qtbot, tmp_path):
     window.ctl.add_resource(course_id, "https://example.com/")
     window.reload_courses()
     node = window.course_tree.topLevelItem(0)
-    small = max(s.width() for s in node.child(0).icon(0).availableSizes())
+    leaf = node.child(0)
+    small = max(s.width() for s in leaf.icon(0).availableSizes())
     assert small == default_size
     window.set_app_font(20)
-    big = max(s.width() for s in
-              window.course_tree.topLevelItem(0).child(0).icon(0).availableSizes())
+    assert window.course_tree.topLevelItem(0) is node
+    assert node.child(0) is leaf
+    big = max(s.width() for s in leaf.icon(0).availableSizes())
     assert big == tree_icon_size() and big > small
+    storage.close()
+
+
+def test_zoom_updates_icons_without_reloading_or_disk_checks(
+        qtbot, tmp_path, monkeypatch):
+    """缩放不重建课程树, 不查询资源或检查磁盘, 保留选中和展开状态."""
+    storage = Storage(str(tmp_path / "zoom-tree.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    cid = storage.ensure_default_course()
+    fid = storage.add_folder(cid, None, "课件")
+    missing = tmp_path / "missing.pdf"
+    storage.add_resource(cid, "file", str(missing), folder_id=fid)
+    window.reload_courses()
+    course = window.course_tree.topLevelItem(0)
+    folder = course.child(0)
+    leaf = folder.child(0)
+    course.setExpanded(True)
+    folder.setExpanded(True)
+    window.course_tree.setCurrentItem(leaf)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("字号缩放不应重载索引或检查磁盘")
+
+    monkeypatch.setattr(window, "reload_courses", forbidden)
+    monkeypatch.setattr(storage, "get_course", forbidden)
+    monkeypatch.setattr(storage, "get_resource", forbidden)
+    monkeypatch.setattr(Storage, "check_resource", staticmethod(forbidden))
+    window.set_app_font(20)
+    assert window.course_tree.currentItem() is leaf
+    assert course.isExpanded() and folder.isExpanded()
+    assert leaf.text(0).endswith("(失效)")
+    assert max(s.width() for s in leaf.icon(0).availableSizes()) \
+        == tree_icon_size()
+    assert max(s.width() for s in folder.icon(0).availableSizes()) \
+        == tree_icon_size()
+    storage.close()
+
+
+def test_course_link_uses_cached_favicon_and_survives_zoom(qtbot, tmp_path):
+    """左栏链接用 favicon 缓存, 缩放时不会被默认 WEB 覆盖."""
+    storage = Storage(str(tmp_path / "link-icon.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    icon_path = tmp_path / "site.png"
+    shuimu_app.file_icons._draw_type_icon("OK", "#3fb950", 16).save(str(icon_path))
+    window.favicon_service.store.cached_icon_path = lambda _url: str(icon_path)
+    storage.add_resource(storage.ensure_default_course(), "link",
+                         "https://example.com/")
+    window.reload_courses()
+    leaf = window.course_tree.topLevelItem(0).child(0)
+    expected = leaf.icon(0).pixmap(16, 16).toImage()
+    window.set_app_font(20)
+    assert leaf.icon(0).pixmap(16, 16).toImage() == expected
+    storage.close()
+
+
+def test_course_link_fetches_and_updates_after_enable(qtbot, tmp_path):
+    """开启联网后重新登记左栏链接, 后台结果到达即更新图标."""
+    storage = Storage(str(tmp_path / "link-fetch.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    icon_path = tmp_path / "site.png"
+    shuimu_app.file_icons._draw_type_icon("OK", "#3fb950", 16).save(str(icon_path))
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        return str(icon_path)
+
+    window.favicon_service.store.get = fetch
+    storage.add_resource(storage.ensure_default_course(), "link",
+                         "https://example.com/")
+    window.reload_courses()
+    leaf = window.course_tree.topLevelItem(0).child(0)
+    expected = leaf.icon(0).pixmap(16, 16).toImage()
+    window._toggle_favicons(True)
+    qtbot.waitUntil(lambda: bool(calls), timeout=5000)
+    qtbot.waitUntil(lambda: leaf.icon(0).pixmap(16, 16).toImage() != expected,
+                    timeout=5000)
+    assert "https://example.com/" in calls  # 左栏链接开启后确实进入后台获取
+    window.close()
+    storage.close()
+
+
+def test_course_tree_uses_file_type_icons(qtbot, tmp_path, monkeypatch):
+    """首次构建课程树按后缀取文件图标, 而不是通用文件图标."""
+    storage = Storage(str(tmp_path / "file-icons.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    cid = storage.ensure_default_course()
+    for name in ("讲义.pdf", "代码.py"):
+        path = tmp_path / name
+        path.write_text("x", encoding="utf-8")
+        storage.add_resource(cid, "file", str(path))
+    calls = []
+    original = shuimu_app.file_icons.file_type_icon
+
+    def record(path, **kwargs):
+        calls.append(path)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(shuimu_app.file_icons, "file_type_icon", record)
+    window.reload_courses()
+    assert calls == [str(tmp_path / "讲义.pdf"), str(tmp_path / "代码.py")]
+    storage.close()
+
+
+def test_zoom_repeated_same_size_skips_icon_repaints(qtbot, tmp_path,
+                                                     monkeypatch):
+    """相同字号/主题重复刷新不重复生成树图标."""
+    storage = Storage(str(tmp_path / "zoom-cache.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    storage.add_resource(storage.ensure_default_course(),
+                         "link", "https://example.com/")
+    window.reload_courses()
+    calls = []
+    original = shuimu_gui_artwork.kind_icon
+
+    def record(*args, **kwargs):
+        calls.append((args, kwargs))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(shuimu_gui_artwork, "kind_icon", record)
+    record.cache_clear = original.cache_clear  # 主题切换仍需能清缓存
+    window.set_app_font(14)
+    count = len(calls)
+    assert count > 0
+    window.set_app_font(14)
+    assert len(calls) == count + 2  # 仅链接页两个图标, 课程树无重绘
+    assert calls[count:] == [(("web",), {"size": 18}),
+                             (("dir",), {"size": 18})]
+    window.set_app_theme("light")
+    assert len(calls) > count  # 主题代次变化必须刷新图标颜色
+    window.set_app_theme("dark")
     storage.close()

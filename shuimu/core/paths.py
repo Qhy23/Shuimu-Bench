@@ -30,14 +30,6 @@ def default_schedule_path() -> str:
     return os.path.join(project_root(), "data", "schedule.yaml")
 
 
-def template_schedule_path() -> str:
-    """随仓库/包分发的日程模板位置(首次运行复制为数据文件)."""
-    if getattr(sys, "frozen", False):
-        base = getattr(sys, "_MEIPASS", "")
-        return os.path.join(base, "data", "schedule.example.yaml")
-    return os.path.join(project_root(), "data", "schedule.example.yaml")
-
-
 def default_links_path() -> str:
     """常用链接 YAML 位置. 与 default_db_path 同款分叉: dev 在项目 data/,
     frozen 在用户数据目录."""
@@ -123,6 +115,16 @@ def user_data_dir() -> str:
     base = os.environ.get("XDG_DATA_HOME") or os.path.join(
         os.path.expanduser("~"), ".local", "share")
     return os.path.join(base, "shuimu")
+
+
+def default_favicon_cache_dir() -> str:
+    """网页 favicon 缓存目录(只存公开图标, 不存网页内容或凭据)."""
+    return os.path.join(user_data_dir(), "favicons")
+
+
+def user_themes_dir() -> str:
+    """用户自定义主题目录(YAML 主题文件放此, 加载见 gui/theme.py)."""
+    return os.path.join(user_data_dir(), "themes")
 
 
 def cli_history_path() -> str:

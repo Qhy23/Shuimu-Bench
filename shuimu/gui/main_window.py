@@ -40,11 +40,12 @@ from PySide6.QtWidgets import (
 
 from shuimu import APP_VERSION
 from shuimu.core import url_open
-from shuimu.core.config import font_size_value
-from shuimu.core.controller import KIND_LABEL, Controller
+from shuimu.core.config import font_size_value, theme_name_value
+from shuimu.core.controller import Controller
+from shuimu.core.paths import user_themes_dir
 from shuimu.core.storage import Storage
 from shuimu.core.url_open import wslview_open as _wslview_open
-from shuimu.gui import artwork, dialogs, theme
+from shuimu.gui import artwork, dialogs, favicons, file_icons, theme
 from shuimu.gui.dialogs import LogPreviewDialog, confirm_network_enable, warn
 from shuimu.gui.file_page import FileBrowserPage
 from shuimu.gui.links_page import LinksPage
@@ -54,16 +55,20 @@ from shuimu.plugins.cloud.cloud_page import CloudPage
 from shuimu.plugins.ai.ai_tab import AiTab
 from shuimu.gui.plugin_runner import run_plugin_dialogs
 from shuimu.gui.schedule_view import ScheduleTab
+from shuimu.gui.tree_icons import (
+    ROLE_RESOURCE_FAILED,
+    ROLE_RESOURCE_KIND,
+    ROLE_RESOURCE_PATH,
+    refresh_course_icons,
+    request_course_favicons,
+    tree_icon_size,
+    update_course_favicon,
+)
 from shuimu.gui.titlebar import TitleBar
 
 ROLE_RESOURCE_ID = Qt.UserRole
 ROLE_COURSE_ID = Qt.UserRole + 1
 ROLE_FOLDER_ID = Qt.UserRole + 2
-
-
-def tree_icon_size() -> int:
-    """课程树节点图标边长, 随全局字号."""
-    return max(12, round(theme.current_font_px() * 1.25))
 
 
 def _button(text: str, slot) -> QPushButton:
@@ -108,6 +113,10 @@ class MainWindow(QMainWindow):
         self.dir_edit = None
         self.plan_table = None
         self._log_dialog = None
+        self.favicon_service = favicons.FaviconService(parent=self)
+        self.favicon_service.icon_ready.connect(
+            lambda url, path: update_course_favicon(
+                self.course_tree, url, path))
         # 课程树展开状态记忆(会话内, 键见 _tree_state_key); 重建树后恢复
         self._tree_expanded: dict = {}
         # 应用内部剪贴板(与文件页共享, 左栏/中栏互通; 原地变异不重绑)
@@ -115,13 +124,22 @@ class MainWindow(QMainWindow):
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
 
+        # config 指定的主题在构建任何子部件前生效(会话级, 运行时齿轮菜单可换)
+        theme.theme_choices()  # 扫描用户主题刷新切换快照
+        try:
+            theme.apply_theme(QApplication.instance(),
+                              theme=theme_name_value(self.ctl.config))
+        except ValueError:
+            pass  # 未知主题 id 保持默认深色
+
         container = QWidget(self)
         container_layout = QVBoxLayout(container)
         container_layout.setContentsMargins(0, 0, 0, 0)
         container_layout.setSpacing(0)
         self.title_bar = TitleBar(self, self.ctl.config["app"]["title"],
                                   on_about=self._show_about,
-                                  on_log=self._open_log_dialog)
+                                  on_log=self._open_log_dialog,
+                                  on_settings=self._show_settings_menu)
         self.setWindowIcon(QIcon(artwork.bench_icon(256)))
         container_layout.addWidget(self.title_bar)
 
@@ -162,6 +180,64 @@ class MainWindow(QMainWindow):
             "清华大学《AI 编程进阶: 方法与实践》课程项目")
         box.exec()
 
+    # ---- 主题 ----
+
+    def _show_settings_menu(self, btn) -> None:
+        """标题栏齿轮菜单: 主题单选切换 + 打开用户主题目录."""
+        menu = QMenu(self)
+        current = theme.current_name()
+        for name, label in theme.theme_choices():
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(name == current)
+            action.triggered.connect(
+                lambda _checked=False, n=name: self.set_app_theme(n))
+        menu.addSeparator()
+        fetch_action = menu.addAction("联网获取网站图标(favicon)")
+        fetch_action.setCheckable(True)
+        fetch_action.setChecked(self.favicon_service.is_enabled())
+        fetch_action.setToolTip("默认关闭; 仅访问目标网站公开图标, 后台加载并缓存")
+        fetch_action.triggered.connect(self._toggle_favicons)
+        open_action = menu.addAction("打开主题目录...")
+        open_action.setToolTip("用户主题 YAML 文件放这里, 重启后出现在列表")
+        open_action.triggered.connect(self._open_themes_dir)
+        menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+    def _open_themes_dir(self) -> None:
+        """用系统文件管理器打开用户主题目录(不存在则先建)."""
+        os.makedirs(user_themes_dir(), exist_ok=True)
+        path = user_themes_dir()
+        via_wsl = _wslview_open(path)
+        if via_wsl is None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _toggle_favicons(self, enabled: bool) -> None:
+        """显式授权后才后台获取公开 favicon; 关闭只停新任务."""
+        self.favicon_service.set_enabled(enabled)
+        if enabled:
+            request_course_favicons(self.course_tree, self.favicon_service)
+            self.links_page.reload()
+        self.statusBar().showMessage(
+            "网站图标后台获取已开启(仅公开 favicon)" if enabled
+            else "网站图标联网获取已关闭")
+
+    def set_app_theme(self, name: str) -> None:
+        """切换全局主题并联动全部自绘/缓存部件."""
+        if name == theme.current_name():
+            return
+        theme.apply_theme(QApplication.instance(), theme=name)
+        self.title_bar.refresh_theme()
+        self.schedule_tab.refresh_theme()
+        self.links_page.refresh_theme()
+        self.campus_tab.refresh_theme()
+        self.ai_tab.refresh_theme()
+        self.learn_page.refresh_theme()
+        self.cloud_page.refresh_theme()
+        self._log_dialog = None  # 下次打开按新主题重建
+        refresh_course_icons(self.course_tree, self.favicon_service.store)  # 图标按主题代次原地更新
+        label = dict(theme.theme_choices()).get(name, name)
+        self.statusBar().showMessage(f"主题: {label} (重启后保持需写入 config.yaml)")
+
     # ---- 界面缩放 ----
 
     def _install_zoom_shortcuts(self) -> None:
@@ -199,7 +275,7 @@ class MainWindow(QMainWindow):
         self.schedule_tab.set_font_px(theme.current_font_px())
         self.links_page.set_font_px(theme.current_font_px())
         self.title_bar.set_font_px(theme.current_font_px())
-        self.reload_courses()  # 树节点图标随字号重建
+        refresh_course_icons(self.course_tree, self.favicon_service.store)  # 只换图标, 不重建树或重查索引
         if not quiet:
             self.statusBar().showMessage(
                 f"字号 {theme.current_font_px()}px (Ctrl+0 重置)")
@@ -312,7 +388,8 @@ class MainWindow(QMainWindow):
         self.file_page.set_plugin_catalog(self.ctl.plugins.catalog())
         self.file_page.plugin_requested.connect(self._on_plugin_requested)
         self.center_tabs.addTab(self.file_page, "文件")
-        self.links_page = LinksPage(self.ctl, self.center_tabs)
+        self.links_page = LinksPage(self.ctl, self.center_tabs,
+                                    favicon_service=self.favicon_service)
         self.center_tabs.addTab(self.links_page, "链接")
         self.learn_page = LearnPage(self.ctl, self.center_tabs)
         self.learn_page.status_message.connect(self.statusBar().showMessage)
@@ -417,8 +494,13 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
         row2 = QHBoxLayout()
         row2.addWidget(_button("用中栏选中目录", self._use_browser_dir))
-        row2.addWidget(_button("生成预览", self._preview_plan))
-        row2.addWidget(_button("执行整理", self._execute_plan))
+        preview_btn = _button("生成预览", self._preview_plan)
+        preview_btn.setProperty("primary", True)
+        row2.addWidget(preview_btn)
+        execute_btn = _button("执行整理", self._execute_plan)
+        execute_btn.setProperty("danger", True)
+        row2.addWidget(execute_btn)
+        row2.addStretch(1)
         layout.addLayout(row2)
         self.plan_table = QTableWidget(0, 2)
         self.plan_table.setHorizontalHeaderLabels(["源文件", "目标位置"])
@@ -428,20 +510,27 @@ class MainWindow(QMainWindow):
     # ---- 左栏: 课程与资源索引 ----
 
     def reload_courses(self) -> None:
-        """从索引重建课程树: 虚拟文件夹在前 + 索引条目在后, 展开状态记忆."""
+        """从索引重建课程树: 虚拟文件夹 + 索引条目, 课程稳定配色与状态记忆."""
         self.course_tree.clear()
+        icon_size = tree_icon_size()
         for course in self.storage.list_courses():
             node = QTreeWidgetItem(self.course_tree, [course["name"]])
             node.setData(0, ROLE_COURSE_ID, course["id"])
+            node.setData(0, ROLE_RESOURCE_KIND, "course")
             node.setToolTip(0, f"课程: {course['name']}")
             node.setIcon(0, QIcon(artwork.kind_icon(
-                "course", size=tree_icon_size())))
+                "course", size=icon_size,
+                color=theme.course_color(course["name"]))))
+            font = node.font(0)
+            font.setBold(True)
+            node.setFont(0, font)
             self._fill_course_node(
                 node,
                 self.storage.list_folders(course["id"]),
                 self.storage.list_resources(course["id"]))
             node.setExpanded(self._tree_expanded.get(
                 ("course", course["id"]), False))
+        request_course_favicons(self.course_tree, self.favicon_service)
 
     def _fill_course_node(self, course_node,
                           folders: list, resources: list) -> None:
@@ -455,6 +544,7 @@ class MainWindow(QMainWindow):
             for folder in by_parent.get(parent_id, []):
                 item = QTreeWidgetItem(parent_item, [folder["name"]])
                 item.setData(0, ROLE_FOLDER_ID, folder["id"])
+                item.setData(0, ROLE_RESOURCE_KIND, "dir")
                 item.setToolTip(0, f"文件夹: {folder['name']}")
                 item.setIcon(0, QIcon(artwork.kind_icon(
                     "dir", size=tree_icon_size())))
@@ -471,8 +561,6 @@ class MainWindow(QMainWindow):
                 continue
             exists, changed = Storage.check_resource(res)
             label = res["display_name"]
-            if res["kind"] == "link":
-                label = f"[{KIND_LABEL['link']}] " + label
             if not exists:
                 label += " (失效)"
             elif changed:
@@ -481,10 +569,16 @@ class MainWindow(QMainWindow):
             item = QTreeWidgetItem(nodes.get(res["folder_id"], course_node),
                                    [label])
             item.setData(0, ROLE_RESOURCE_ID, res["id"])
+            item.setData(0, ROLE_RESOURCE_KIND, res["kind"])
+            item.setData(0, ROLE_RESOURCE_FAILED, not exists)
+            item.setData(0, ROLE_RESOURCE_PATH, res["path_or_url"])
             item.setToolTip(0, res["path_or_url"])
-            item.setIcon(0, QIcon(artwork.kind_icon(
-                res["kind"], failed=not exists,
-                size=tree_icon_size())))
+            icon = (file_icons.file_type_icon(
+                res["path_or_url"], size=tree_icon_size(), failed=not exists)
+                if res["kind"] == "file" else QIcon(artwork.kind_icon(
+                    "web" if res["kind"] == "link" else res["kind"],
+                    failed=not exists, size=tree_icon_size())))
+            item.setIcon(0, icon)
             if not exists:
                 item.setForeground(0, QBrush(Qt.GlobalColor.gray))
 
@@ -895,3 +989,8 @@ class MainWindow(QMainWindow):
         self.plan_table.setRowCount(0)
         self._plan = []
         self.statusBar().showMessage(result.message)
+
+    def closeEvent(self, event) -> None:
+        """关闭前停止 favicon 后台队列, 避免晚到结果访问已销毁页面."""
+        self.favicon_service.shutdown()
+        super().closeEvent(event)
