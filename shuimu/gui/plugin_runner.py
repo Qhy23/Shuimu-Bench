@@ -199,11 +199,13 @@ def confirm_write(parent, manifest: PluginManifest) -> bool:
     return answer == QMessageBox.StandardButton.Yes
 
 
-def run_plugin_dialogs(parent, ctl, record, paths: list) -> ActionResult:
+def run_plugin_dialogs(parent, ctl, record, paths: list,
+                       context: dict = None) -> ActionResult:
     """编排一次 GUI 插件运行: 参数框 -> 写确认 -> 运行 -> 结果框.
 
     参数框取消时记一次 cancelled 留痕并返回失败结果(不弹错误框);
     运行失败无报告时弹警告; 有报告一律弹结果框(检查项问题不算失败).
+    context 为宿主注入的课程语境(可选, 透传 run_plugin).
     """
     manifest = record.manifest
     dialog = PluginRunDialog(manifest, paths, parent)
@@ -213,7 +215,7 @@ def run_plugin_dialogs(parent, ctl, record, paths: list) -> ActionResult:
     confirm = (lambda m: confirm_write(parent, m)) \
         if "write" in manifest.permissions else None
     result = ctl.run_plugin(manifest.id, paths, dialog.values(),
-                            confirm=confirm)
+                            confirm=confirm, context=context)
     report = result.detail.get("report")
     if report is not None:
         PluginResultDialog(manifest.name, report, parent).exec()

@@ -621,6 +621,22 @@ class TestPluginCommands:
         code, out = run(capsys, db, "log")
         assert "plugin_disable" in out and "plugin_enable" in out
 
+    @pytest.mark.usefixtures("demo_plugin")
+    def test_plugin_run_course_context(self, capsys, db, tmp_path):
+        """--course 注入课程上下文, 课程存在即运行成功."""
+        run(capsys, db, "add-course", "AI 编程")
+        (tmp_path / "report.pdf").write_bytes(b"%PDF-1.4")
+        code, _out = run(capsys, db, "plugin-run", "demo",
+                         "--path", str(tmp_path), "--course", "1")
+        assert code == 0
+
+    @pytest.mark.usefixtures("demo_plugin")
+    def test_plugin_run_course_unknown(self, capsys, db):
+        """--course 课程不存在 -> 退出 2."""
+        code, _out, err = run_full(capsys, db, "plugin-run", "demo",
+                                   "--course", "9")
+        assert code == 2 and "课程不存在" in err
+
     def test_plugin_repl_completion(self):
         """REPL 补全含 plugin-run(经 parser 反射自动生效)."""
         opts = cli_main._subcommand_options(cli_main.build_parser())

@@ -220,6 +220,8 @@ def _build_plugins_subcommands(sub) -> None:
                        help="目标路径, 可多次(app 型插件可省略)")
     p_run.add_argument("--set", action="append", default=[], metavar="K=V",
                        help="插件参数, 可多次, 如 --set rules=strict")
+    p_run.add_argument("--course", type=int, metavar="N",
+                       help="课程 id, 作为运行上下文注入(如 ai 提问)")
     p_run.add_argument("--yes", action="store_true",
                        help="跳过写权限确认(无人值守)")
 
@@ -667,14 +669,21 @@ def _always_confirm(_manifest) -> bool:
 
 
 def _cmd_plugin_run(ctl: Controller, args) -> int:
-    """plugin-run: 参数经 --set 传入, --yes 跳过写确认, 报告逐行打印."""
+    """plugin-run: 参数经 --set 传入, --course 注入上下文, 报告逐行打印."""
     params, error = _parse_set_args(args.set)
     if error:
         print(error, file=sys.stderr)
         return 2
+    context = {}
+    if args.course is not None:
+        course = ctl.storage.get_course(args.course)
+        if course is None:
+            print(f"课程不存在: #{args.course}", file=sys.stderr)
+            return 2
+        context = {"course_id": course["id"], "course_name": course["name"]}
     confirm = (lambda manifest: True) if args.yes else _confirm_write
     result = ctl.run_plugin(args.plugin_id, list(args.path), params,
-                            confirm=confirm)
+                            confirm=confirm, context=context)
     code = _emit(result)
     report = result.detail.get("report")
     if report is not None:

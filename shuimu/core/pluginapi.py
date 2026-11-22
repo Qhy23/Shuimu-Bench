@@ -23,10 +23,16 @@ class PluginJob:
 
     targets 为目标路径列表(GUI 选中或 CLI --path); params 为经 manifest
     声明校验并填充默认值后的参数, 只含最终生效键.
+
+    context 为宿主尽力提供的可选运行语境(2026-11-21), 已知键:
+    course_id(int)/course_name(str) — 取自 GUI 左栏选中课程或 CLI
+    --course. 插件必须容忍键缺失或整个 context 为空, 且不得依赖
+    其存在做正确性假设(同一插件可从任意入口运行).
     """
 
     targets: list = field(default_factory=list)
     params: dict = field(default_factory=dict)
+    context: dict = field(default_factory=dict)
 
 
 @dataclass

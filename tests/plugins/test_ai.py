@@ -150,6 +150,25 @@ class TestAsk:
         assert report.findings[0].check == "ai_auth"
 
 
+    def test_ask_course_context_fallback(self, env, tmp_path):
+        """params 未给 course_id 时回落 job.context 的当前课程."""
+        transport, db_path, config_path = env
+        AiConfigStore(config_path).save({
+            "base_url": "https://api.example.com/v1", "model": "m"})
+        marker = tmp_path / "notes.txt"
+        marker.write_text("CONTEXT-MARK-42", encoding="utf-8")
+        storage = Storage(db_path)
+        cid = storage.add_course("AI 编程")
+        storage.add_resource(cid, "file", str(marker))
+        storage.close()
+        _ok_reply(transport)
+        job = PluginJob(targets=[], params={"action": "ask", "question": "q"},
+                        context={"course_id": cid, "course_name": "AI 编程"})
+        report = ai_plugin.run(job)
+        assert report.ok
+        body = transport.requests[0][2]
+        assert "CONTEXT-MARK-42" in body["messages"][0]["content"]
+
 class TestHistoryAndClear:
     """history/clear 动作."""
 

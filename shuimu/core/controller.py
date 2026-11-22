@@ -75,6 +75,24 @@ def detect_kind(target: str) -> str:
     return "dir" if os.path.isdir(target) else "file"
 
 
+# 插件上下文的已知键与类型(bool 是 int 子类, 须显式排除)
+_PLUGIN_CONTEXT_TYPES = {"course_id": int, "course_name": str}
+
+
+def _clean_plugin_context(context: dict) -> dict:
+    """清洗插件运行上下文: 只放行已知键且类型精确匹配, 其余丢弃.
+
+    上下文是宿主"尽力提供"的信息而非插件契约输入, 未知名键与
+    类型不符的值一律剔除, 保证留痕与 PluginJob.context 面积可控.
+    """
+    result = {}
+    for key, typ in _PLUGIN_CONTEXT_TYPES.items():
+        value = (context or {}).get(key)
+        if isinstance(value, typ) and not isinstance(value, bool):
+            result[key] = value
+    return result
+
+
 class Controller(FolderActions, LearnActions, CloudActions, AiActions):
     """业务动作集合, 持有 Storage 与配置. 无界面状态."""
 
@@ -451,12 +469,16 @@ class Controller(FolderActions, LearnActions, CloudActions, AiActions):
         return self._plugin_manager
 
     def run_plugin(self, plugin_id: str, targets: list,
-                   params: dict = None, confirm=None) -> ActionResult:
+                   params: dict = None, confirm=None,
+                   context: dict = None) -> ActionResult:
         """运行插件并统一留痕(action 为 plugin:<id>), 不入撤销栈.
 
         流程: 记录/状态检查 -> applies_to 匹配 -> 参数校验 ->
         write 权限确认 -> 调入口 run -> 留痕 -> ActionResult.
         产出经 report.outputs 归档引用, 撤销语义由插件自定义(当前无).
+
+        context 为可选课程语境(course_id/course_name), 经清洗后
+        注入 PluginJob.context 并入留痕 params(见 _clean_plugin_context).
 
         留痕 status 与 ActionResult.ok 分离: status 记"运行是否成功"
         (ok/failed/cancelled), ok 记"检查是否通过"(报告含 error 级
@@ -489,13 +511,17 @@ class Controller(FolderActions, LearnActions, CloudActions, AiActions):
         secrets_given = sorted(secret_names & clean.keys())
         if secrets_given:
             log_params["secret_params"] = secrets_given   # 只记名不记值
+        clean_context = _clean_plugin_context(context)
+        if clean_context:
+            log_params["context"] = clean_context
         if "write" in manifest.permissions and not (
                 confirm and confirm(manifest)):
             self.storage.log_operation(
                 f"plugin:{plugin_id}", status="cancelled",
                 params=log_params, path_snapshot=snapshot)
             return ActionResult(False, "已取消: 写权限未确认")
-        job = PluginJob(targets=targets, params=clean)
+        job = PluginJob(targets=targets, params=clean,
+                        context=clean_context)
         try:
             report = self.plugins.entry(plugin_id)(job)
             if not isinstance(report, PluginReport):

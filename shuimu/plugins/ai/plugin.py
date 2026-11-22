@@ -43,10 +43,19 @@ def _storage() -> Storage:
 
 
 def run(job: PluginJob) -> PluginReport:
-    """按 params.action 分派: status(只读) / ask / history / clear."""
+    """按 params.action 分派: status(只读) / ask / history / clear.
+
+    ask 未显式给 course_id 参数时, 回落宿主注入的课程上下文
+    (job.context.course_id, GUI 左栏选中课程或 CLI --course).
+    """
     action = job.params.get("action", "status")
     if action == "ask":
-        return _ask(job.params)
+        params = dict(job.params)
+        if not params.get("course_id"):
+            context_id = job.context.get("course_id")
+            if context_id:
+                params["course_id"] = context_id
+        return _ask(params)
     if action == "history":
         return _history(job.params)
     if action == "clear":

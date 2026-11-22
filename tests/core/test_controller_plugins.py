@@ -46,6 +46,23 @@ def make_demo_plugin(ext):
         body=DEMO_CHECK_BODY)
 
 
+# 上下文回显插件: 把 job.context 排序后写进 finding.title
+CONTEXT_ECHO_BODY = (
+    "from shuimu.core.pluginapi import finding, make_report\n"
+    "\n"
+    "\n"
+    "def run(job):\n"
+    "    ctx = ';'.join(f'{k}={v}' for k, v in sorted(job.context.items()))\n"
+    "    return make_report([finding('ok', 'context', ctx or '(空)')])\n"
+)
+
+
+def make_echo_plugin(ext):
+    """造上下文回显插件(id=echo, applies_to=[app])."""
+    return make_external_plugin(ext, "echo", manifest={"applies_to": ["app"]},
+                                body=CONTEXT_ECHO_BODY)
+
+
 @pytest.fixture()
 def ctl_ext(tmp_path, monkeypatch):
     """带外部插件目录的 controller: 返回 (controller, 外部目录)."""
@@ -243,3 +260,41 @@ class TestPluginFrameworkExtensions:
         params = json.loads(row["params"])
         assert params["username"] == "20231234567"
         assert params["secret_params"] == ["password"]
+
+
+class TestPluginContext:
+    """PluginJob 课程上下文注入 (2026-11-21)."""
+
+    def test_context_passed_to_job_and_log(self, ctl_ext):
+        """合法上下文键透传 job.context 并入留痕 params."""
+        ctl, ext = ctl_ext
+        make_echo_plugin(ext)
+        cid = ctl.storage.add_course("AI 编程")
+        result = ctl.run_plugin(
+            "echo", [], context={"course_id": cid, "course_name": "AI 编程"})
+        assert result.ok
+        title = result.detail["report"].findings[0].title
+        assert title == f"course_id={cid};course_name=AI 编程"
+        row = ctl.storage.list_operations(1)[0]
+        assert json.loads(row["params"])["context"] == {
+            "course_id": cid, "course_name": "AI 编程"}
+
+    def test_context_unknown_keys_dropped(self, ctl_ext):
+        """未知名/类型不符剔除; bool 虽是 int 子类也不冒充 course_id."""
+        ctl, ext = ctl_ext
+        make_echo_plugin(ext)
+        result = ctl.run_plugin(
+            "echo", [], context={"course_id": True, "course_name": "x",
+                                 "evil": "dropme"})
+        assert result.ok
+        assert result.detail["report"].findings[0].title == "course_name=x"
+
+    def test_context_absent_empty(self, ctl_ext):
+        """不传上下文时 job.context 为空且留痕无 context 键."""
+        ctl, ext = ctl_ext
+        make_echo_plugin(ext)
+        result = ctl.run_plugin("echo", [])
+        assert result.ok
+        assert result.detail["report"].findings[0].title == "(空)"
+        assert "context" not in json.loads(
+            ctl.storage.list_operations(1)[0]["params"])

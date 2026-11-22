@@ -49,6 +49,7 @@ from shuimu.gui import artwork, dialogs, favicons, file_icons, theme
 from shuimu.gui.dialogs import LogPreviewDialog, confirm_network_enable, warn
 from shuimu.gui.file_page import FileBrowserPage
 from shuimu.gui.links_page import LinksPage
+from shuimu.gui.plugin_panel import PluginPanel
 from shuimu.plugins.campus.campus_tab import CampusTab
 from shuimu.plugins.learn.learn_page import LearnPage
 from shuimu.plugins.cloud.cloud_page import CloudPage
@@ -302,42 +303,17 @@ class MainWindow(QMainWindow):
             self._show_course_menu)
         layout.addWidget(self.course_tree)
         self.left_tabs.addTab(course_panel, "课程")
-        plugin_panel = QWidget(self.left_tabs)
-        plugin_layout = QVBoxLayout(plugin_panel)
-        plugin_layout.setContentsMargins(0, 0, 0, 0)
-        self.plugin_tree = QTreeWidget(plugin_panel)
-        self.plugin_tree.setObjectName("pluginTree")
-        self.plugin_tree.setHeaderLabels(["插件", ""])
-        self.plugin_tree.setRootIsDecorated(False)
-        plugin_layout.addWidget(self.plugin_tree)
-        self.left_tabs.addTab(plugin_panel, "插件")
+        self.plugin_panel = PluginPanel(self.left_tabs)
+        self.plugin_panel.toggle_requested.connect(self._toggle_plugin)
+        # 兼容引用: 测试与既有代码经 window.plugin_tree 访问面板树
+        self.plugin_tree = self.plugin_panel.tree
+        self.left_tabs.addTab(self.plugin_panel, "插件")
 
     # ---- 左栏: 插件管理 ----
 
     def reload_plugins(self) -> None:
-        """插件面板重建: 全部插件记录 + 启用/禁用按钮."""
-        self.plugin_tree.clear()
-        for record in self.ctl.plugins.records():
-            if record.manifest is None:
-                continue
-            manifest = record.manifest
-            item = QTreeWidgetItem([manifest.name, ""])
-            item.setToolTip(
-                0, f"{manifest.id} v{manifest.version}\n"
-                   f"权限: {'/'.join(manifest.permissions)}\n"
-                   f"{manifest.description}")
-            self.plugin_tree.addTopLevelItem(item)
-            if record.status == "broken":
-                item.setForeground(0, QBrush(Qt.GlobalColor.gray))
-                item.setText(1, "损坏")
-                continue
-            enabled = record.status == "ok"
-            if not enabled:
-                item.setForeground(0, QBrush(Qt.GlobalColor.gray))
-            button = _button("禁用" if enabled else "启用",
-                             lambda _checked=False, pid=manifest.id,
-                             en=not enabled: self._toggle_plugin(pid, en))
-            self.plugin_tree.setItemWidget(item, 1, button)
+        """插件面板重建(委托 PluginPanel)."""
+        self.plugin_panel.reload(self.ctl.plugins.records())
 
     def _toggle_plugin(self, plugin_id: str, enable: bool) -> None:
         """启用/禁用插件(网络权限经确认), 随后刷新面板与相关页签."""
@@ -446,13 +422,24 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"无法打开: {path}")
 
     def _on_plugin_requested(self, plugin_id: str, paths: list) -> None:
-        """文件页请求运行插件: 参数对话框 -> 运行 -> 结果对话框."""
+        """文件页/左栏请求运行插件: 参数对话框 -> 运行 -> 结果对话框."""
         record = self.ctl.plugins.get(plugin_id)
         if record is None or record.status != "ok":
             self.statusBar().showMessage(f"插件不可用: {plugin_id}")
             return
-        result = run_plugin_dialogs(self, self.ctl, record, paths)
+        result = run_plugin_dialogs(self, self.ctl, record, paths,
+                                    context=self._plugin_context())
         self.statusBar().showMessage(result.message)
+
+    def _plugin_context(self) -> dict:
+        """插件运行的课程上下文: 左栏选中课程, 无选中返回空 dict."""
+        course_id = self._current_course_id()
+        if course_id is None:
+            return {}
+        course = self.storage.get_course(course_id)
+        if course is None:
+            return {}
+        return {"course_id": course["id"], "course_name": course["name"]}
 
     def _open_log_dialog(self) -> None:
         """打开操作留痕预览(非模态, 可常开对照)."""
