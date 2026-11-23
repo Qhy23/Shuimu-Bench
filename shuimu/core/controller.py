@@ -126,6 +126,22 @@ class Controller(CampusActions, FolderActions, LearnActions,
         self._links_seeded = False
         self._undo_stack = []   # 文件页操作撤销栈(内存, LIFO, 不跨会话)
         self.storage.ensure_default_course(self.config["course"]["default_name"])
+        self._backfill_course_real_dirs()
+
+    def _backfill_course_real_dirs(self) -> None:
+        """为 real_dir 为空的存量课程补管理区同名目录(幂等迁移).
+
+        2026-11-23 前建的课程没有真实文件目录, 学堂下载会落旧默认
+        data/learn 而进不了课程管理区; 打开即补齐, 使"每门课都有
+        文件目录"成为不变量. 建盘失败保持空串, 下次启动重试; 不留痕
+        (与 schema 自动迁移同级, 非用户动作).
+        """
+        for row in self.storage.list_courses():
+            if row["real_dir"]:
+                continue
+            path = self.prepare_course_dir(row["name"])
+            if path:
+                self.storage.set_course_real_dir(row["id"], path)
 
     def config_set(self, changes: dict) -> ActionResult:
         """修改配置(GUI 设置对话框与 CLI config-set 共用).

@@ -481,6 +481,7 @@ class TestCourseRealDirFlow:
             tips = [window.course_tree.topLevelItem(index).toolTip(0)
                     for index in range(window.course_tree.topLevelItemCount())]
             assert any("文件目录" in tip and "提示课" in tip for tip in tips)
-            assert any("文件目录" not in tip for tip in tips)  # 未分组无
+            # 回填后不变量: 每门课(含默认课程)都有文件目录
+            assert all("文件目录" in tip for tip in tips)
         finally:
             storage.close()
