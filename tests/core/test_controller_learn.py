@@ -18,6 +18,7 @@ from shuimu.core.learn import (
 from shuimu.core.schedule import load_schedule
 from shuimu.core.storage import Storage
 from tests.core.test_learn import (
+    CSRF,
     INFO_XSRF_URL,
     INDEX_PAGE_PATH,
     SEMESTER,
@@ -365,3 +366,50 @@ class TestSyncTodos:
         result = controller.learn_refresh(sync_todos=False)
         assert result.ok
         assert not load_schedule(controller.schedule_path).todos
+
+
+class TestDownloadNaming:
+    """下载文件命名: 标题无后缀时按服务端响应补扩展名."""
+
+    def _route_with_name(self, transport, payload=b"%PDF-x",
+                         disposition="attachment; filename*=UTF-8''"
+                                     "%E8%AE%B2%E4%B9%89.pdf"):
+        """下载端点带 Content-Disposition 真实文件名."""
+        add_csrf_route(transport)
+        transport.add(
+            "GET",
+            learn_url(download_course_file_url("WJ1")) + f"&_csrf={CSRF}",
+            headers=[("Content-Type", "application/octet-stream"),
+                     ("Content-Disposition", disposition)],
+            content=payload)
+
+    def test_title_without_ext_gets_server_ext(self, ctl_learn, tmp_path):
+        """标题"讲义二"无后缀 -> 落盘 讲义二.pdf."""
+        controller, transport, tmp_path = ctl_learn
+        enable_learn(controller)
+        controller.storage.learn_sync_courses(
+            SEMESTER, [LearnCourse(**COURSE_A)])
+        controller.storage.learn_sync_files(
+            [LearnFile(wlkcid=WLKCID, kjxxid="K1", wjid="WJ1",
+                       bt="讲义二", wjdx=12)])
+        self._route_with_name(transport)
+        out = str(tmp_path / "dl")
+        result = controller.learn_download("file", "WJ1", out_dir=out)
+        assert result.ok
+        assert result.detail["path"] == os.path.join(
+            out, "AI 编程", "讲义二.pdf")
+
+    def test_title_with_ext_unchanged(self, ctl_learn, tmp_path):
+        """标题自带后缀时不重复追加."""
+        controller, transport, tmp_path = ctl_learn
+        enable_learn(controller)
+        controller.storage.learn_sync_courses(
+            SEMESTER, [LearnCourse(**COURSE_A)])
+        controller.storage.learn_sync_files(
+            [LearnFile(wlkcid=WLKCID, kjxxid="K1", wjid="WJ1",
+                       bt="讲义一.pdf", wjdx=12)])
+        self._route_with_name(transport)
+        out = str(tmp_path / "dl")
+        result = controller.learn_download("file", "WJ1", out_dir=out)
+        assert result.ok
+        assert result.detail["path"].endswith("讲义一.pdf")

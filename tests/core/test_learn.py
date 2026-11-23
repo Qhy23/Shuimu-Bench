@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl
 import pytest
 
 from shuimu.core.learn import (
+    _disposition_filenames,
     FILE_CATEGORIES_PATH,
     FILES_PATH,
     HOMEWORK_DETAIL_PATH,
@@ -408,6 +409,59 @@ class TestLearnClient:
                            payload)
         assert client.download_bytes(download_course_file_url("W1")) == \
             payload
+
+    def test_download_file_ext_from_disposition_star(self, client):
+        """filename* 百分号编码文件名 -> 取其扩展名."""
+        transport = client._transport  # pylint: disable=protected-access
+        path = download_course_file_url("W3")
+        transport.add(
+            "GET", f"{learn_url(path)}&_csrf={CSRF}",
+            headers=[("Content-Type", "application/octet-stream"),
+                     ("Content-Disposition",
+                      "attachment; filename*=UTF-8''"
+                      "%E8%AE%B2%E4%B9%89.pdf")],
+            content=b"%PDF-x")
+        _data, ext = client.download_file(path)
+        assert ext == ".pdf"
+
+    def test_download_file_ext_from_plain_filename(self, client):
+        """裸 filename=\"x.docx\" -> .docx."""
+        transport = client._transport  # pylint: disable=protected-access
+        path = download_course_file_url("W4")
+        transport.add(
+            "GET", f"{learn_url(path)}&_csrf={CSRF}",
+            headers=[("Content-Type", "application/octet-stream"),
+                     ("Content-Disposition",
+                      'attachment; filename="hw.docx"')],
+            content=b"PK-x")
+        _data, ext = client.download_file(path)
+        assert ext == ".docx"
+
+    def test_download_file_ext_fallback_content_type(self, client):
+        """无 Content-Disposition 时按 Content-Type 映射兜底."""
+        transport = client._transport  # pylint: disable=protected-access
+        path = download_course_file_url("W5")
+        transport.add("GET", f"{learn_url(path)}&_csrf={CSRF}",
+                      headers=[("Content-Type", "application/pdf")],
+                      content=b"%PDF-x")
+        assert client.download_file(path)[1] == ".pdf"
+
+    def test_download_file_ext_unknown_when_no_hint(self, client):
+        """octet-stream 且无文件名头: 扩展名提示为空."""
+        transport = client._transport  # pylint: disable=protected-access
+        path = download_course_file_url("W6")
+        add_download_route(transport, path, b"\x00\x01")
+        assert client.download_file(path)[1] == ""
+
+    def test_disposition_filenames_parsing(self):
+        """Content-Disposition 解析: 编码/引号/无 filename 各形态."""
+        names = _disposition_filenames(
+            "attachment; filename=\"a b.txt\"; "
+            "filename*=UTF-8''%E8%AE%B2%E4%B9%89.pdf")
+        assert names[0] == "讲义.pdf" and names[1] == "a b.txt"
+        assert not _disposition_filenames("inline")
+        assert _disposition_filenames(
+            "attachment; filename=plain.bin") == ["plain.bin"]
 
     def test_download_rejects_html_page(self, client):
         """HTML 响应不当文件存盘."""

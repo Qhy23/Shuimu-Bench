@@ -177,8 +177,9 @@ def download_learn_file(storage, client: LearnClient, kind: str,
     kind: file(课件, remote_id=wjid) | homework(作业附件, remote_id=zyid,
     自动抓第一个附件) | notice(公告附件, remote_id=ggid, 自动抓附件).
     flat=True 时 out_dir 即最终目录(课程真实文件目录场景), 否则按
-    学堂课名建子目录. 已下载且文件还在时跳过(overwrite 强制重下);
-    关联了本地课程时登记进 resources.
+    学堂课名建子目录. name 无后缀且服务端响应可推断扩展名时自动补上.
+    已下载且文件还在时跳过(overwrite 强制重下); 关联了本地课程时
+    登记进 resources.
     """
     course_row = None
     for row in storage.learn_list_courses():
@@ -208,11 +209,16 @@ def download_learn_file(storage, client: LearnClient, kind: str,
         return {"path": record["path"], "resource_id": record["resource_id"],
                 "skipped": True}
 
-    data = client.download_bytes(url)
+    data, ext_hint = client.download_file(url)
     directory = out_dir if flat else os.path.join(out_dir,
                                                   sanitize_filename(kcm))
     os.makedirs(directory, exist_ok=True)
-    dst = os.path.join(directory, sanitize_filename(name))
+    filename = sanitize_filename(name)
+    if not os.path.splitext(filename)[1] and ext_hint:
+        # 学堂标题常不带后缀, 用服务端真实文件名/类型的扩展名补上,
+        # 否则系统无法关联打开方式(2026-11-23 用户实测反馈)
+        filename += ext_hint
+    dst = os.path.join(directory, filename)
     if not overwrite:
         dst = dedupe_path(dst)
     tmp = dst + ".part"

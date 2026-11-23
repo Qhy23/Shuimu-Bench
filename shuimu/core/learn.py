@@ -20,10 +20,11 @@ ProtocolChangedError, 会话失效抛 SessionExpiredError, 均不崩溃.
 import base64
 import html as html_lib
 import json
+import os
 import re
 import time
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from shuimu.core.campus_net import (
     CookieJar,
@@ -570,13 +571,25 @@ class LearnClient:
 
         响应为 HTML(登录页/错误页)时抛错, 防止把页面当文件存盘.
         """
+        return self.download_file(path, csrf)[0]
+
+    def download_file(self, path: str,
+                      csrf: str = None) -> tuple[bytes, str]:
+        """下载一个文件端点, 返回 (原始字节, 扩展名提示).
+
+        学堂条目标题(bt)常不带后缀, 真实文件名在响应头
+        Content-Disposition 里; 此处提取其扩展名(带点, 小写),
+        头缺失时按 Content-Type 常见映射兜底, 都没有则给 "".
+        落盘命名见 learn_sync.download_learn_file.
+        """
         response = self._fetch(self._url(path, csrf))
         content_type = (response.header("Content-Type") or "").lower()
         head = response.content[:256].lstrip().lower()
         if "text/html" in content_type or head.startswith(b"<"):
             raise LearnError(
                 "下载响应不是文件(可能是错误页), 请稍后重试")
-        return response.content
+        ext = _extension_from_headers(response, content_type)
+        return response.content, ext
 
 
 def download_course_file_url(wjid: str) -> str:
@@ -587,3 +600,64 @@ def download_course_file_url(wjid: str) -> str:
 def download_homework_file_url(wlkcid: str, file_id: str) -> str:
     """作业附件下载路径(供 learn_sync 组装)."""
     return HOMEWORK_FILE_PATH.format(wlkcid=wlkcid, file_id=file_id)
+
+
+# Content-Type -> 扩展名兜底映射(Content-Disposition 缺失时用)
+_CONTENT_TYPE_EXTS = {
+    "application/pdf": ".pdf",
+    "application/zip": ".zip",
+    "application/x-zip-compressed": ".zip",
+    "application/x-rar-compressed": ".rar",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument"
+    ".wordprocessingml.document": ".docx",
+    "application/vnd.ms-excel": ".xls",
+    "application/vnd.openxmlformats-officedocument"
+    ".spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-powerpoint": ".ppt",
+    "application/vnd.openxmlformats-officedocument"
+    ".presentationml.presentation": ".pptx",
+    "application/json": ".json",
+    "text/plain": ".txt",
+    "text/html": ".html",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "video/mp4": ".mp4",
+    "audio/mpeg": ".mp3",
+}
+
+
+def _extension_from_headers(response, content_type: str) -> str:
+    """从下载响应推断扩展名(带点, 小写); 推断不出返回 "".
+
+    优先 Content-Disposition 的文件名(RFC 5987 filename* 与裸
+    filename 都认, 百分号编码解码), 取其扩展名; 缺失时回落
+    Content-Type 映射(参数部分已由调用方剥除或在此忽略).
+    """
+    disposition = response.header("Content-Disposition") or ""
+    for name in _disposition_filenames(disposition):
+        ext = os.path.splitext(name)[1].lower()
+        if ext:
+            return ext
+    base = content_type.split(";")[0].strip()
+    return _CONTENT_TYPE_EXTS.get(base, "")
+
+
+def _disposition_filenames(disposition: str) -> list:
+    """解析 Content-Disposition 里的候选文件名(filename* 优先)."""
+    names = []
+    match = re.search(r"filename\*\s*=\s*([^;]+)", disposition, re.I)
+    if match:
+        value = match.group(1).strip().strip('"')
+        # 形如 UTF-8''%E8%AE%B2%E4%B9%89.pdf
+        parts = value.split("''", 1)
+        names.append(unquote(parts[1] if len(parts) == 2 else value))
+    match = re.search(r'filename\s*=\s*"([^"]*)"', disposition, re.I)
+    if match:
+        names.append(match.group(1))
+    elif re.search(r"filename\s*=", disposition, re.I):
+        value = re.split(r"filename\s*=", disposition, flags=re.I)[1]
+        names.append(value.split(";")[0].strip().strip('"'))
+    return names
