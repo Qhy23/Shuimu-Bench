@@ -1,6 +1,11 @@
 """config.py 单元测试: 配置加载, 合并与回退."""
 
+import os
+from copy import deepcopy
 from datetime import date
+
+import pytest
+import yaml
 
 from shuimu.core.config import (
     DEFAULTS,
@@ -8,10 +13,12 @@ from shuimu.core.config import (
     clamp_font_px,
     font_size_value,
     load_config,
+    normalize_field,
     organize_rules,
     semester_start_date,
     semester_week_count,
     trash_dir_value,
+    update_user_config,
 )
 
 
@@ -192,3 +199,174 @@ class TestTrashDirValue:
     def test_non_string_falls_back(self):
         """非字符串回退 ""."""
         assert trash_dir_value({"fileops": {"trash_dir": 42}}) == ""
+
+
+class TestNormalizeField:
+    """可编辑字段注册表的归一化与校验."""
+
+    def test_int_range(self):
+        """int 类型转整数并做范围校验."""
+        assert normalize_field("app.font_size", "15") == 15
+        assert normalize_field("schedule.week_count", 0) == 0
+        with pytest.raises(ValueError):
+            normalize_field("app.font_size", 99)
+        with pytest.raises(ValueError):
+            normalize_field("schedule.week_count", "abc")
+
+    def test_date_variants(self):
+        """date 接受空串/date 对象/ISO 字符串, 非法格式拒绝."""
+        assert normalize_field("schedule.semester_start", "") == ""
+        assert normalize_field("schedule.semester_start", None) == ""
+        assert normalize_field(
+            "schedule.semester_start", date(2026, 9, 14)) == "2026-09-14"
+        assert normalize_field(
+            "schedule.semester_start", " 2026-09-14 ") == "2026-09-14"
+        with pytest.raises(ValueError):
+            normalize_field("schedule.semester_start", "2026/09/14")
+
+    def test_theme_validation(self, tmp_path, monkeypatch):
+        """theme 接受内置与用户主题 id, 未知 id 拒绝."""
+        monkeypatch.setattr("shuimu.core.config.user_themes_dir",
+                            lambda: str(tmp_path))
+        (tmp_path / "forest.yaml").write_text("x: 1", encoding="utf-8")
+        assert normalize_field("app.theme", "dark") == "dark"
+        assert normalize_field("app.theme", " forest ") == "forest"
+        with pytest.raises(ValueError):
+            normalize_field("app.theme", "nope")
+
+    def test_str_and_path(self):
+        """str 去空白且不可为空; path 去首尾空白允许空串."""
+        assert normalize_field("organize.fallback_category", " 其他 ") == "其他"
+        with pytest.raises(ValueError):
+            normalize_field("organize.fallback_category", "  ")
+        assert normalize_field("fileops.trash_dir", " data/trash ") == "data/trash"
+        assert normalize_field("fileops.trash_dir", "") == ""
+
+    def test_categories_normalization(self):
+        """categories 补点小写去重, 支持逗号/空格分隔的字符串."""
+        value = normalize_field(
+            "organize.categories",
+            {"文档": ".PDF, .Doc .pdf", "数据": [".CSV", "csv", " .TXT"]})
+        assert value == {"文档": [".pdf", ".doc"], "数据": [".csv", ".txt"]}
+        with pytest.raises(ValueError):
+            normalize_field("organize.categories", {})
+        with pytest.raises(ValueError):
+            normalize_field("organize.categories", {"": [".pdf"]})
+        with pytest.raises(ValueError):
+            normalize_field("organize.categories", {"文档": []})
+        with pytest.raises(ValueError):
+            normalize_field("organize.categories",
+                            {"文档": [".pdf"], "文档 ": [".doc"]})
+
+    def test_unknown_key_rejected(self):
+        """注册表外的键拒绝."""
+        with pytest.raises(ValueError):
+            normalize_field("app.title", "x")
+
+
+class TestUpdateUserConfig:
+    """用户层配置写入."""
+
+    def test_creates_file_with_header(self, tmp_path):
+        """无既有文件时创建并写入头部说明."""
+        path = str(tmp_path / "user.yaml")
+        base = deepcopy(DEFAULTS)
+        applied = update_user_config(
+            {"schedule.week_count": 18}, base, path)
+        assert applied == {"schedule.week_count": "set"}
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        assert "用户层配置" in text
+        body = "\n".join(line for line in text.splitlines()
+                         if not line.startswith("#"))
+        assert yaml.safe_load(body)["schedule"]["week_count"] == 18
+
+    def test_merges_into_existing(self, tmp_path):
+        """既有用户层文件按键合并, 不丢其他键."""
+        path = tmp_path / "user.yaml"
+        path.write_text(
+            'app:\n  theme: light\n  font_size: 14\n', encoding="utf-8")
+        update_user_config(
+            {"fileops.trash_dir": "/tmp/trash"}, deepcopy(DEFAULTS), str(path))
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert doc["app"] == {"theme": "light", "font_size": 14}
+        assert doc["fileops"]["trash_dir"] == "/tmp/trash"
+
+    def test_removes_override_when_equals_base(self, tmp_path):
+        """与低层同值时移除覆盖并清理空层."""
+        path = tmp_path / "user.yaml"
+        path.write_text(
+            "schedule:\n  week_count: 18\n  semester_start: \"\"\n",
+            encoding="utf-8")
+        base = deepcopy(DEFAULTS)
+        base["schedule"]["week_count"] = 23
+        applied = update_user_config(
+            {"schedule.week_count": 23, "schedule.semester_start": ""},
+            base, str(path))
+        assert applied == {"schedule.week_count": "removed",
+                           "schedule.semester_start": "removed"}
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert doc == {}  # schedule 层清空后一并清理
+
+    def test_no_change_skips_write(self, tmp_path):
+        """值与基线相同且无既有覆盖时不写盘."""
+        path = str(tmp_path / "user.yaml")
+        applied = update_user_config(
+            {"schedule.week_count": DEFAULTS["schedule"]["week_count"]},
+            deepcopy(DEFAULTS), path)
+        assert not applied
+        assert not os.path.exists(path)
+
+    def test_corrupt_file_refused(self, tmp_path):
+        """用户层文件损坏时拒绝写入(不覆盖不修复)."""
+        path = tmp_path / "user.yaml"
+        path.write_text("{{{broken", encoding="utf-8")
+        with pytest.raises(ValueError):
+            update_user_config(
+                {"schedule.week_count": 18}, deepcopy(DEFAULTS), str(path))
+        assert "{{{broken" in path.read_text(encoding="utf-8")
+
+    def test_unknown_key_rejected(self, tmp_path):
+        """注册表外的键拒绝且不写盘."""
+        with pytest.raises(ValueError):
+            update_user_config(
+                {"app.title": "x"}, deepcopy(DEFAULTS),
+                str(tmp_path / "user.yaml"))
+
+    def test_semester_date_object_matches_base(self, tmp_path):
+        """基线里 YAML 日期对象与 ISO 字符串归一化后可判等(移除覆盖)."""
+        path = tmp_path / "user.yaml"
+        path.write_text(
+            'schedule:\n  semester_start: "2026-09-15"\n', encoding="utf-8")
+        base = deepcopy(DEFAULTS)
+        base["schedule"]["semester_start"] = date(2026, 9, 15)
+        applied = update_user_config(
+            {"schedule.semester_start": "2026-09-15"}, base, str(path))
+        assert applied == {"schedule.semester_start": "removed"}
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert doc == {}
+
+
+class TestLayeredLoading:
+    """逐层加载的 include_user 开关."""
+
+    def test_include_user_false_skips_user_layer(
+            self, tmp_path, monkeypatch):
+        """include_user=False 跳过用户层, 用于写入侧的低层基线."""
+        user_dir = tmp_path / "user"
+        proj_dir = tmp_path / "proj"
+        user_dir.mkdir()
+        proj_dir.mkdir()
+        (user_dir / "config.yaml").write_text(
+            'app:\n  font_size: 18\n', encoding="utf-8")
+        (proj_dir / "config.yaml").write_text(
+            'app:\n  font_size: 15\nschedule:\n  week_count: 23\n',
+            encoding="utf-8")
+        monkeypatch.setattr("shuimu.core.config.user_data_dir",
+                            lambda: str(user_dir))
+        monkeypatch.setattr("shuimu.core.config.project_root",
+                            lambda: str(proj_dir))
+        assert load_config()["app"]["font_size"] == 18
+        base = load_config(include_user=False)
+        assert base["app"]["font_size"] == 15
+        assert base["schedule"]["week_count"] == 23

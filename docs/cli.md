@@ -169,5 +169,21 @@ python cli.py rm-event #5 --series
 | schedule | semester_start / week_count | 学期第 1 周的周一(YYYY-MM-DD)与总周数; 填写后界面显示学期周次 |
 | fileops | trash_dir | 文件页删除的回收站目录; 留空用系统回收站(WSL 建议自建目录) |
 | learn | download_dir | 学堂下载根目录; 留空用 data/learn |
+| ai | 预算/页数/超时/保留条数等 | AI 工具调优项(base_url/model/api_key 在 AI 页签配置) |
 
-用户数据目录(~/.local/share/shuimu/config.yaml)的同名配置优先级更高, 适合放本机专属路径.
+常用项不必手工编辑 yaml, 两个入口都会写入用户层并立即生效(GUI 会话内
+热改项当场刷新):
+
+- GUI: 标题栏齿轮菜单 -> "设置..." 对话框
+- CLI: `config` 查看生效配置, `config-set <键> <值>` 修改单项
+
+```bash
+python cli.py config
+python cli.py config-set schedule.week_count 18
+python cli.py config-set fileops.trash_dir "data/trash"
+```
+
+可配置键即上表中的用户可改项(app.title/window_size 等启动布局项除外);
+`organize.categories` 为多值结构, 请在 GUI 设置对话框的整理页编辑.
+
+用户数据目录(~/.local/share/shuimu/config.yaml)的同名配置优先级更高, 适合放本机专属路径; 设置对话框与 config-set 写的正是这一层, 与低层同值的键会在保存时自动移除覆盖.

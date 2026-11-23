@@ -481,6 +481,10 @@ class ScheduleTab(QWidget):
         else:
             self.warn_bar.hide()
 
+    def refresh(self) -> None:
+        """外部触发全量重渲染(学期起点/周数等配置变更后调用)."""
+        self._render_all()
+
     def _render_week(self, snapshot) -> None:
         """渲染当前周: 导航标签与时间网格, 本周时滚动定位到当前时刻附近."""
         self._set_week_label()

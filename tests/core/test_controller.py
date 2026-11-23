@@ -6,6 +6,7 @@ from copy import deepcopy
 from datetime import date, time
 
 import pytest
+import yaml
 
 from shuimu.core.config import DEFAULTS
 from shuimu.core.controller import Controller, detect_kind
@@ -784,3 +785,131 @@ class TestIndexSync:
         assert ctl_trash.undo().ok
         assert not copied.exists()
         assert ctl_trash.storage.list_resources(cid) == []
+
+
+def _user_yaml_doc(path: str) -> dict:
+    """读用户层配置文件并去掉注释行后解析(头部说明是注释)."""
+    with open(path, encoding="utf-8") as f:
+        body = "\n".join(line for line in f.read().splitlines()
+                         if not line.startswith("#"))
+    return yaml.safe_load(body)
+
+
+class TestConfigSet:
+    """config_set 动作: 校验 -> 写用户层 -> 内存刷新 -> 留痕."""
+
+    def _make(self, tmp_path, monkeypatch, config=None, base=None):
+        """构造带独立用户配置路径与固定低层基线的 controller."""
+        if base is not None:
+            monkeypatch.setattr("shuimu.core.controller.load_config",
+                                lambda *args, **kwargs: deepcopy(base))
+        storage = Storage(str(tmp_path / "c.db"))
+        user_path = str(tmp_path / "user.yaml")
+        controller = Controller(
+            storage, config=config or deepcopy(DEFAULTS),
+            schedule_path=str(tmp_path / "s.yaml"),
+            links_path=str(tmp_path / "links.yaml"),
+            user_config_path=user_path)
+        return controller, storage, user_path
+
+    def test_writes_user_layer_and_refreshes_memory(
+            self, tmp_path, monkeypatch):
+        """保存后写用户层文件, 内存配置与学期缓存即时刷新."""
+        ctl, storage, user_path = self._make(
+            tmp_path, monkeypatch, base=deepcopy(DEFAULTS))
+        try:
+            result = ctl.config_set({"schedule.week_count": 18,
+                                     "schedule.semester_start": "2026-09-14"})
+            assert result.ok
+            assert "2 项" in result.message
+            doc = _user_yaml_doc(user_path)
+            assert doc["schedule"]["week_count"] == 18
+            assert ctl.config["schedule"]["week_count"] == 18
+            assert ctl.semester_start() == date(2026, 9, 14)
+            assert ctl.semester_week_count() == 18
+            ops = storage.list_operations()
+            assert ops[0]["action"] == "config_set"
+            assert json.loads(ops[0]["detail"])["changes"][
+                "schedule.week_count"] == 18
+        finally:
+            storage.close()
+
+    def test_organize_rules_refreshed(self, tmp_path, monkeypatch):
+        """整理规则缓存随保存刷新."""
+        ctl, storage, _ = self._make(tmp_path, monkeypatch,
+                                     base=deepcopy(DEFAULTS))
+        try:
+            assert ctl.organize_rules["fallback"] == "其他"
+            result = ctl.config_set({"organize.fallback_category": "杂项"})
+            assert result.ok
+            assert ctl.organize_rules["fallback"] == "杂项"
+        finally:
+            storage.close()
+
+    def test_rejects_unknown_key(self, tmp_path, monkeypatch):
+        """白名单外的键整体拒绝且不写盘."""
+        ctl, storage, user_path = self._make(
+            tmp_path, monkeypatch, base=deepcopy(DEFAULTS))
+        try:
+            result = ctl.config_set({"app.title": "x"})
+            assert not result.ok and "不可配置项" in result.message
+            assert not os.path.exists(user_path)
+        finally:
+            storage.close()
+
+    def test_rejects_invalid_value(self, tmp_path, monkeypatch):
+        """非法值(字号越界)拒绝且不写盘."""
+        ctl, storage, user_path = self._make(
+            tmp_path, monkeypatch, base=deepcopy(DEFAULTS))
+        try:
+            result = ctl.config_set({"app.font_size": 99})
+            assert not result.ok
+            assert not os.path.exists(user_path)
+        finally:
+            storage.close()
+
+    def test_remove_override_when_back_to_base(
+            self, tmp_path, monkeypatch):
+        """改回低层同值时移除用户覆盖而非写入."""
+        base = deepcopy(DEFAULTS)
+        base["schedule"]["week_count"] = 23
+        effective = deepcopy(DEFAULTS)
+        effective["schedule"]["week_count"] = 18
+        ctl, storage, user_path = self._make(
+            tmp_path, monkeypatch, config=effective, base=base)
+        os.makedirs(os.path.dirname(user_path), exist_ok=True)
+        with open(user_path, "w", encoding="utf-8") as f:
+            f.write("schedule:\n  week_count: 18\n")
+        try:
+            result = ctl.config_set({"schedule.week_count": 23})
+            assert result.ok
+            assert result.detail["applied"] == {
+                "schedule.week_count": "removed"}
+            assert _user_yaml_doc(user_path) == {}
+            assert ctl.config["schedule"]["week_count"] == 23
+        finally:
+            storage.close()
+
+    def test_corrupt_user_file_fails(self, tmp_path, monkeypatch):
+        """用户层损坏时返回失败, 不覆盖文件."""
+        ctl, storage, user_path = self._make(
+            tmp_path, monkeypatch, base=deepcopy(DEFAULTS))
+        with open(user_path, "w", encoding="utf-8") as f:
+            f.write("{{{broken")
+        try:
+            result = ctl.config_set({"schedule.week_count": 18})
+            assert not result.ok and "无法读取" in result.message
+            with open(user_path, encoding="utf-8") as f:
+                assert "{{{broken" in f.read()
+        finally:
+            storage.close()
+
+    def test_empty_changes(self, tmp_path, monkeypatch):
+        """空改动直接失败提示, 不触盘."""
+        ctl, storage, _user_path = self._make(
+            tmp_path, monkeypatch, base=deepcopy(DEFAULTS))
+        try:
+            result = ctl.config_set({})
+            assert not result.ok and "没有需要保存的改动" in result.message
+        finally:
+            storage.close()

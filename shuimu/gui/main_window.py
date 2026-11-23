@@ -57,6 +57,7 @@ from shuimu.plugins.cloud.cloud_page import CloudPage
 from shuimu.plugins.ai.ai_tab import AiTab
 from shuimu.gui.plugin_runner import run_plugin_dialogs
 from shuimu.gui.schedule_view import ScheduleTab
+from shuimu.gui.settings_dialog import open_settings
 from shuimu.gui.tree_icons import (
     ROLE_RESOURCE_FAILED,
     ROLE_RESOURCE_KIND,
@@ -185,8 +186,12 @@ class MainWindow(QMainWindow):
     # ---- 主题 ----
 
     def _show_settings_menu(self, btn) -> None:
-        """标题栏齿轮菜单: 主题单选切换 + 打开用户主题目录."""
+        """标题栏齿轮菜单: 设置对话框 + 主题单选切换 + 打开用户主题目录."""
         menu = QMenu(self)
+        settings_action = menu.addAction("设置...")
+        settings_action.setToolTip("配置学期/目录/整理规则等, 保存即生效")
+        settings_action.triggered.connect(lambda: open_settings(self))
+        menu.addSeparator()
         current = theme.current_name()
         for name, label in theme.theme_choices():
             action = menu.addAction(label)
@@ -238,7 +243,7 @@ class MainWindow(QMainWindow):
         self._log_dialog = None  # 下次打开按新主题重建
         refresh_course_icons(self.course_tree, self.favicon_service.store)  # 图标按主题代次原地更新
         label = dict(theme.theme_choices()).get(name, name)
-        self.statusBar().showMessage(f"主题: {label} (重启后保持需写入 config.yaml)")
+        self.statusBar().showMessage(f"主题: {label} (会话内生效; 持久保存请用\"设置\"对话框)")
 
     # ---- 界面缩放 ----
 

@@ -8,10 +8,15 @@
 import os
 
 from shuimu.core.config import (
+    CONFIG_FIELDS,
+    default_user_config_path,
     load_config,
+    normalize_field,
     organize_rules,
     semester_start_date,
     semester_week_count,
+    set_field,
+    update_user_config,
 )
 from shuimu.core import fileops, trash
 from shuimu.core.organize import build_plan, execute_plan
@@ -96,9 +101,12 @@ class Controller(CampusActions, FolderActions, LearnActions,
                  campus_session_path: str = None,
                  campus_transport_factory=None,
                  ai_transport_factory=None,
-                 ai_config_path: str = None):
+                 ai_config_path: str = None,
+                 user_config_path: str = None):
         self.storage = storage
         self.config = config or load_config()
+        self._user_config_path = user_config_path \
+            or default_user_config_path()
         self.organize_rules = organize_rules(self.config)
         self.schedule_path = schedule_path or default_schedule_path()
         self.links_path = links_path or default_links_path()
@@ -116,6 +124,46 @@ class Controller(CampusActions, FolderActions, LearnActions,
         self._links_seeded = False
         self._undo_stack = []   # 文件页操作撤销栈(内存, LIFO, 不跨会话)
         self.storage.ensure_default_course(self.config["course"]["default_name"])
+
+    def config_set(self, changes: dict) -> ActionResult:
+        """修改配置(GUI 设置对话框与 CLI config-set 共用).
+
+        changes 为 {点号键: 新值}, 见 core/config.py CONFIG_FIELDS.
+        校验整体通过才动文件(白名单外的键/非法值全部拒绝); 写入目标为
+        用户数据目录 config.yaml(与低层同值的键转为移除覆盖), 随后原地
+        刷新内存配置与派生缓存(整理规则/学期起点/周数), 并留痕
+        (action=config_set, detail 记各键新值; 配置不含凭据).
+        """
+        if not changes:
+            return ActionResult(False, "没有需要保存的改动")
+        normalized = {}
+        for key, value in changes.items():
+            if key not in CONFIG_FIELDS:
+                return ActionResult(False, f"不可配置项: {key}")
+            try:
+                normalized[key] = normalize_field(key, value)
+            except ValueError as exc:
+                return ActionResult(False, f"{key}: {exc}")
+        base = load_config(include_user=False)
+        try:
+            applied = update_user_config(normalized, base,
+                                         self._user_config_path)
+        except ValueError as exc:
+            return ActionResult(False, str(exc))
+        except OSError as exc:
+            return ActionResult(False, f"写入用户配置失败: {exc}")
+        for key, value in normalized.items():
+            set_field(self.config, key, value)
+        self.organize_rules = organize_rules(self.config)
+        self._semester_start = semester_start_date(self.config)
+        self._week_count = semester_week_count(self.config)
+        self.storage.log_operation(
+            "config_set", path_snapshot=self._user_config_path,
+            detail={"changes": normalized})
+        message = f"已保存 {len(applied)} 项设置" if applied \
+            else "设置无变化(与当前值相同)"
+        return ActionResult(True, message,
+                            {"changes": normalized, "applied": applied})
 
     def add_course(self, name: str) -> ActionResult:
         """新建课程."""

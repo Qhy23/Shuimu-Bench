@@ -28,6 +28,8 @@
   python cli.py learn-refresh           (需先 plugin-enable learn 并校园登录)
   python cli.py learn-download --id <wjid>
   python cli.py cloud-mount "https://cloud.tsinghua.edu.cn/d/<分享id>/"   (需先 plugin-enable cloud)
+  python cli.py config                          (查看生效配置)
+  python cli.py config-set schedule.week_count 18   (写用户层, 立即生效)
 """
 
 import argparse
@@ -38,12 +40,15 @@ import shlex
 import sys
 from datetime import date, time, timedelta
 
+import yaml
+
 try:
     import readline
 except ImportError:  # Windows 无标准库 readline, REPL 降级为无补全无历史
     readline = None
 
 from shuimu.core import url_open
+from shuimu.core.config import CONFIG_FIELDS
 from shuimu.core.controller import KIND_LABEL, Controller
 from shuimu.plugins.learn.cli import (
     LEARN_COMMANDS,
@@ -132,6 +137,7 @@ def build_parser() -> argparse.ArgumentParser:
     _build_schedule_subcommands(sub)
     _build_plugins_subcommands(sub)
     _build_file_subcommands(sub)
+    _build_config_subcommands(sub)
     build_campus_subcommands(sub)
     build_learn_subcommands(sub)
     build_cloud_subcommands(sub)
@@ -265,6 +271,16 @@ def _build_file_subcommands(sub) -> None:
     p_imp.add_argument("path", help="磁盘目录")
     p_imp.add_argument("--folder", type=int,
                        help="落到该虚拟文件夹下(缺省课程根)")
+
+
+def _build_config_subcommands(sub) -> None:
+    """注册配置相关子命令(GUI 设置对话框同源, 写用户层 config.yaml)."""
+    sub.add_parser("config", help="查看生效配置(逐层合并结果, YAML)")
+
+    p_set = sub.add_parser("config-set",
+                           help="修改配置(写入用户数据目录 config.yaml)")
+    p_set.add_argument("key", help="配置键(点号分层, 如 schedule.week_count)")
+    p_set.add_argument("value", help="新值(按键类型解析)")
 
 
 def _add_on_conflict(parser) -> None:
@@ -477,6 +493,8 @@ _PLUGIN_COMMANDS = ("plugins", "plugin-run", "plugin-enable",
 
 _FILE_COMMANDS = ("cp", "mv", "rm", "rename", "mkdir", "undo", "import-dir")
 
+_CONFIG_COMMANDS = ("config", "config-set")
+
 
 def run_command(ctl: Controller, args) -> int:
     """执行一条已解析的命令, 返回退出码. 不持有连接, 由调用方管理."""
@@ -486,6 +504,8 @@ def run_command(ctl: Controller, args) -> int:
         return _run_file_command(ctl, args)
     if args.command in _LINKS_COMMANDS:
         return _run_links_command(ctl, args)
+    if args.command in _CONFIG_COMMANDS:
+        return _run_config_command(ctl, args)
     if args.command in _PLUGIN_COMMANDS:
         return _run_plugins_command(ctl, args)
     if args.command in CAMPUS_COMMANDS:
@@ -570,6 +590,23 @@ def _print_links(ctl: Controller) -> int:
         for link in items:
             print(f"  {link.name} | {link.url}")
     return 0
+
+
+def _run_config_command(ctl: Controller, args) -> int:
+    """执行配置相关子命令(GUI 设置对话框同源动作的薄封装)."""
+    if args.command == "config":
+        print(yaml.safe_dump(ctl.config, allow_unicode=True,
+                             sort_keys=False), end="")
+        return 0
+    spec = CONFIG_FIELDS.get(args.key)
+    if spec is None:
+        print(f"不可配置项: {args.key}; 可配置键见 config 输出与 docs/cli.md",
+              file=sys.stderr)
+        return 2
+    if spec["type"] == "categories":
+        print("整理类别为多值结构, 请在 GUI 设置对话框编辑", file=sys.stderr)
+        return 2
+    return _emit(ctl.config_set({args.key: args.value}))
 
 
 def _run_links_command(ctl: Controller, args) -> int:
