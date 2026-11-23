@@ -913,3 +913,40 @@ class TestLearnCommands:
                        for r in storage.list_resources(local))
         finally:
             storage.close()
+
+
+class TestLearnLinkCommands:
+    """learn-link / learn-unlink: 手动关联接口."""
+
+    @pytest.mark.usefixtures("learn_cli")
+    def test_unlink_then_link(self, capsys, db):
+        """取消后 learn-courses 显示未关联, 再关联回本地课程."""
+        local = seed_learn_cli(db)
+        code, out, _err = run_full(capsys, db, "learn-unlink", WLKCID)
+        assert code == 0 and "已取消关联" in out
+        code, out, _err = run_full(capsys, db, "learn-courses")
+        assert "(未关联)" in out
+        code, out, _err = run_full(capsys, db, "learn-link", WLKCID,
+                                   str(local))
+        assert code == 0 and f"#{local}" in out
+        code, out, _err = run_full(capsys, db, "learn-courses")
+        assert "-> AI 编程" in out
+
+    @pytest.mark.usefixtures("learn_cli")
+    def test_link_unknown_ids_rejected(self, capsys, db):
+        """学堂课或本地课程不存在: 退出 2."""
+        local = seed_learn_cli(db)
+        run_full(capsys, db, "learn-unlink", WLKCID)
+        code, _out, err = run_full(capsys, db, "learn-link", "no-such",
+                                   str(local))
+        assert code == 2 and "学堂课程不存在" in err
+        code, _out, err = run_full(capsys, db, "learn-link", WLKCID, "999")
+        assert code == 2 and "本地课程不存在" in err
+
+    @pytest.mark.usefixtures("learn_cli")
+    def test_link_leaves_operation_log(self, capsys, db):
+        """关联变更留痕(learn_link_course)."""
+        seed_learn_cli(db)
+        run_full(capsys, db, "learn-unlink", WLKCID)
+        code, out, _err = run_full(capsys, db, "log")
+        assert code == 0 and "learn_link_course" in out

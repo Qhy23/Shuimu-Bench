@@ -9,11 +9,11 @@ import os
 import sys
 
 from shuimu.core.controller import Controller
-from shuimu.core.learn import parse_learn_date
+from shuimu.core.learn import human_size, parse_learn_date
 
 LEARN_COMMANDS = ("learn-status", "learn-refresh", "learn-courses",
                   "learn-homework", "learn-files", "learn-notices",
-                  "learn-download")
+                  "learn-download", "learn-link", "learn-unlink")
 
 _HOMEWORK_STATE_LABELS = (("pending", "未交"), ("submitted", "已交未批"),
                           ("graded", "已批"))
@@ -49,6 +49,16 @@ def build_learn_subcommands(sub) -> None:
     p_dl.add_argument("--overwrite", action="store_true",
                       help="已下载的强制重下")
 
+    p_link = sub.add_parser(
+        "learn-link", help="手动关联学堂课程与本地课程(下载落课程文件目录)")
+    p_link.add_argument("wlkcid", help="学堂课程 id(learn-courses 第一列)")
+    p_link.add_argument("course_id", type=int,
+                        help="本地课程 id(courses 输出的 #N)")
+
+    p_unlink = sub.add_parser(
+        "learn-unlink", help="取消学堂课程关联(下载回落配置目录)")
+    p_unlink.add_argument("wlkcid", help="学堂课程 id")
+
 
 def run_learn_command(ctl: Controller, args) -> int:
     """执行学堂相关子命令; 供 cli/main.py 的分发调用."""
@@ -70,6 +80,11 @@ def run_learn_command(ctl: Controller, args) -> int:
         return print_learn_files(ctl, args.wlkcid)
     if args.command == "learn-notices":
         return print_learn_notices(ctl, args.wlkcid)
+    if args.command == "learn-link":
+        return _emit(ctl.learn_set_course_link(args.wlkcid,
+                                               args.course_id))
+    if args.command == "learn-unlink":
+        return _emit(ctl.learn_set_course_link(args.wlkcid, None))
     return _emit(ctl.learn_download(
         args.kind, args.file_id, wlkcid=args.wlkcid,
         out_dir=args.out_dir, overwrite=args.overwrite))
@@ -79,16 +94,6 @@ def _emit(result) -> int:
     """打印 ActionResult 并按成败给退出码(与 cli.main._emit 同契约)."""
     print(result.message, file=sys.stderr if not result.ok else sys.stdout)
     return 0 if result.ok else 2
-
-
-def _fmt_size(size) -> str:
-    """字节数 -> 人类可读."""
-    value = int(size or 0)
-    if value >= 1024 * 1024:
-        return f"{value / 1024 / 1024:.1f} MB"
-    if value >= 1024:
-        return f"{value / 1024:.0f} KB"
-    return f"{value} B"
 
 
 def _learn_kcms(ctl: Controller) -> dict:
@@ -159,7 +164,7 @@ def print_learn_files(ctl: Controller, wlkcid: str) -> int:
                 downloaded = " [已下载]"
         print(f"{row['wjid'] or '-'}  {row['bt']}{downloaded}")
         print(f"    {row['category'] or '未分类'} | "
-              f"{_fmt_size(row['wjdx'])} | {row['scsj'] or '-'}")
+              f"{human_size(row['wjdx'])} | {row['scsj'] or '-'}")
     return 0
 
 

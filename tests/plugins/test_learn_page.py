@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+from PySide6.QtCore import Qt
+
 from shuimu.core.actions import ActionResult
 from shuimu.core.learn import (
     LearnCourse,
@@ -41,6 +43,7 @@ class FakeController:
         self.refresh_calls = []
         self.download_calls = []
         self.enabled_calls = []
+        self.link_calls = []
 
     def campus_status(self, _check=False):
         """会话替身."""
@@ -79,6 +82,14 @@ class FakeController:
         """启用替身."""
         self.enabled_calls.append((plugin_id, enabled))
         return ActionResult(True, "已启用", {})
+
+    def learn_set_course_link(self, wlkcid, course_id):
+        """关联替身: 落库并记录调用."""
+        self.link_calls.append((wlkcid, course_id))
+        self.storage.learn_set_course_link(wlkcid, course_id)
+        message = "已取消关联" if course_id is None else \
+            f"已关联课程 #{course_id}"
+        return ActionResult(True, message, {})
 
 
 def seed(storage):
@@ -240,3 +251,65 @@ class TestSyncTodosButton:
         assert ctl.todo_calls == 1
         assert messages and "待办同步" in messages[0]
         storage.close()
+
+
+class TestCourseLink:
+    """课程行右键关联: 对话框选择 -> 落库 -> 列表标记刷新."""
+
+    class _FakeItemDialog:
+        """替代 QInputDialog.getItem 的假件(返回固定选择)."""
+
+        def __init__(self, name, ok=True):
+            self._name = name
+            self._ok = ok
+            self.offered = []
+
+        # pylint: disable=invalid-name
+        def getItem(self, _parent, _title, _label, names, _current,
+                    _editable):
+            """记录候选并返回固定选择."""
+            self.offered.append(list(names))
+            return self._name, self._ok
+
+    def test_link_course_via_dialog(self, qtbot, tmp_path, monkeypatch):
+        """选择另一门本地课程后 ● 标记与库内关联同步."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        seed(storage)
+        math_id = storage.add_course("高等数学")
+        fake = self._FakeItemDialog("高等数学")
+        monkeypatch.setattr(
+            "shuimu.plugins.learn.learn_page.QInputDialog", fake)
+        page._link_course(WLKCID, "AI 编程")
+        row = storage.learn_list_courses()[0]
+        assert row["course_id"] == math_id
+        assert ctl.link_calls == [(WLKCID, math_id)]
+        assert page.course_list.item(0).text() == "● AI 编程"
+        assert fake.offered and "高等数学" in fake.offered[0]
+
+    def test_link_dialog_cancelled_noop(self, qtbot, tmp_path,
+                                        monkeypatch):
+        """取消选择器不改动关联."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        seed(storage)
+        before = storage.learn_list_courses()[0]["course_id"]
+        monkeypatch.setattr(
+            "shuimu.plugins.learn.learn_page.QInputDialog",
+            self._FakeItemDialog("高等数学", ok=False))
+        page._link_course(WLKCID, "AI 编程")
+        assert not ctl.link_calls
+        assert storage.learn_list_courses()[0]["course_id"] == before
+
+    def test_unlink_course(self, qtbot, tmp_path):
+        """取消关联: ● 标记消失, 库内置空."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        seed(storage)
+        page._change_course_link(WLKCID, None)
+        assert ctl.link_calls == [(WLKCID, None)]
+        assert storage.learn_list_courses()[0]["course_id"] is None
+        assert not page.course_list.item(0).text().startswith("●")
+
+    def test_context_menu_policy_enabled(self, qtbot, tmp_path):
+        """课程列表启用自定义右键菜单."""
+        page, _ctl, _storage = make_page(qtbot, tmp_path)
+        assert page.course_list.contextMenuPolicy() == \
+            Qt.ContextMenuPolicy.CustomContextMenu

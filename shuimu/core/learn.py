@@ -592,6 +592,16 @@ class LearnClient:
         return response.content, ext
 
 
+def human_size(size) -> str:
+    """字节数 -> 人类可读(GUI 列表与 CLI 输出共用)."""
+    value = int(size or 0)
+    if value >= 1024 * 1024:
+        return f"{value / 1024 / 1024:.1f} MB"
+    if value >= 1024:
+        return f"{value / 1024:.0f} KB"
+    return f"{value} B"
+
+
 def download_course_file_url(wjid: str) -> str:
     """课件下载路径(供 learn_sync 组装)."""
     return f"{FILE_DOWNLOAD_PATH}?sfgk=0&wjid={wjid}"

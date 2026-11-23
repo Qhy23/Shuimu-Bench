@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -28,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from shuimu.core.controller import Controller
-from shuimu.core.learn import parse_learn_date
+from shuimu.core.learn import human_size, parse_learn_date
 from shuimu.gui import theme
 from shuimu.gui.dialogs import confirm_network_enable, warn
 
@@ -37,16 +39,6 @@ PAGE_DISABLED, PAGE_LOGIN, PAGE_MAIN = 0, 1, 2
 _HOMEWORK_GROUPS = (("pending", "未交"), ("submitted", "已交未批"),
                     ("graded", "已批"))
 _ROLE_KEY = Qt.ItemDataRole.UserRole
-
-
-def _fmt_size(size) -> str:
-    """字节数 -> 人类可读."""
-    value = int(size or 0)
-    if value >= 1024 * 1024:
-        return f"{value / 1024 / 1024:.1f} MB"
-    if value >= 1024:
-        return f"{value / 1024:.0f} KB"
-    return f"{value} B"
 
 
 def _stamp(value) -> str:
@@ -173,6 +165,11 @@ class LearnPage(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         self.course_list = QListWidget()
         self.course_list.currentRowChanged.connect(self._on_course_changed)
+        # 行右键: 手动关联/取消关联本地课程(刷新只对未关联行自动匹配)
+        self.course_list.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu)
+        self.course_list.customContextMenuRequested.connect(
+            self._course_context_menu)
         splitter.addWidget(self.course_list)
 
         self.detail_tabs = QTabWidget()
@@ -292,10 +289,12 @@ class LearnPage(QWidget):
                 restore = index
             if row["course_id"] is not None:
                 text = f"● {row['kcm']}"
-                tooltip = f"已关联本地课程: {names.get(row['course_id'])}"
+                tooltip = (f"已关联本地课程: {names.get(row['course_id'])}"
+                           "\n(右键可修改关联)")
             else:
                 text = row["kcm"]
-                tooltip = "未关联本地课程(下载仍落盘, 不自动登记)"
+                tooltip = ("未关联本地课程(右键可关联; "
+                           "下载落配置目录, 不进课程文件区)")
             item = QListWidgetItem(text)
             item.setToolTip(tooltip)
             self.course_list.addItem(item)
@@ -315,6 +314,58 @@ class LearnPage(QWidget):
         if 0 <= row < len(self._course_ids):
             return self._course_ids[row]
         return None
+
+    def _course_context_menu(self, pos) -> None:
+        """课程行右键: 手动关联/取消关联本地课程.
+
+        刷新时只对未关联行做课名三级匹配, 匹配错了或没匹配上都在
+        这里人工修正; 关联决定下载落盘目录(课程文件目录)与登记.
+        """
+        item = self.course_list.itemAt(pos)
+        if item is None:
+            return
+        row = self.course_list.row(item)
+        if not 0 <= row < len(self._course_ids):
+            return
+        wlkcid = self._course_ids[row]
+        learn_row = next((r for r in self._ctl.storage.learn_list_courses()
+                          if r["wlkcid"] == wlkcid), None)
+        if learn_row is None:
+            return
+        menu = QMenu(self)
+        link = menu.addAction("关联本地课程...")
+        link.triggered.connect(
+            lambda: self._link_course(wlkcid, learn_row["kcm"]))
+        unlink = menu.addAction("取消关联")
+        unlink.setEnabled(learn_row["course_id"] is not None)
+        unlink.setToolTip("取消后下载落配置目录(data/learn), 不再进课程区")
+        unlink.triggered.connect(
+            lambda: self._change_course_link(wlkcid, None))
+        menu.exec(self.course_list.viewport().mapToGlobal(pos))
+
+    def _link_course(self, wlkcid: str, kcm: str) -> None:
+        """弹选择器把学堂课程关联到某门本地课程."""
+        courses = self._ctl.storage.list_courses()
+        if not courses:
+            warn(self, "关联本地课程", "还没有本地课程, 先在左栏新建一门")
+            return
+        names = [course["name"] for course in courses]
+        name, ok = QInputDialog.getItem(
+            self, "关联本地课程", f"「{kcm}」下载与登记归到:", names,
+            0, False)
+        if not ok:
+            return
+        course_id = next(course["id"] for course in courses
+                         if course["name"] == name)
+        self._change_course_link(wlkcid, course_id)
+
+    def _change_course_link(self, wlkcid: str, course_id) -> None:
+        """执行关联变更并刷新列表标记."""
+        result = self._ctl.learn_set_course_link(wlkcid, course_id)
+        if not result.ok:
+            warn(self, "关联失败", result.message)
+            return
+        self._fill_courses()
 
     def _on_course_changed(self, row: int) -> None:
         """课程切换 -> 装载三门数据."""
@@ -373,7 +424,7 @@ class LearnPage(QWidget):
                 if record is not None:
                     downloaded = "  [已下载]"
             meta = (f"{row['category'] or '未分类'} | "
-                    f"{_fmt_size(row['wjdx'])} | 上传 {row['scsj'] or '-'}")
+                    f"{human_size(row['wjdx'])} | 上传 {row['scsj'] or '-'}")
             item = QListWidgetItem(f"{row['bt']}{downloaded}   ·   {meta}")
             item.setToolTip(f"{row['bt']}\n{meta}\n文件 id: {row['wjid']}")
             item.setData(_ROLE_KEY, row["wjid"])
