@@ -22,7 +22,8 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS courses (
   id INTEGER PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
-  created_at REAL NOT NULL
+  created_at REAL NOT NULL,
+  real_dir TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS folders (
   id INTEGER PRIMARY KEY,
@@ -157,15 +158,22 @@ class Storage:
         # SQLite 默认不启用外键, 必须逐连接打开, 否则 ON DELETE CASCADE 不生效.
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
-        # 旧库迁移: 2026-11-16 前的 resources 无 folder_id (SQLite 的
-        # CREATE TABLE IF NOT EXISTS 不会为旧表补列), 检测后 ALTER 补上
-        columns = {row[1] for row in
-                   self._conn.execute("PRAGMA table_info(resources)")}
-        if "folder_id" not in columns:
+        # 旧库迁移: CREATE TABLE IF NOT EXISTS 不会为旧表补列, 检测后
+        # ALTER 补上 (2026-11-16 resources.folder_id; 2026-11-23
+        # courses.real_dir 课程真实文件目录)
+        resources_cols = {row[1] for row in
+                          self._conn.execute("PRAGMA table_info(resources)")}
+        if "folder_id" not in resources_cols:
             self._conn.execute(
                 "ALTER TABLE resources ADD COLUMN folder_id INTEGER"
                 " REFERENCES folders(id) ON DELETE SET NULL")
-            self._conn.commit()
+        courses_cols = {row[1] for row in
+                        self._conn.execute("PRAGMA table_info(courses)")}
+        if "real_dir" not in courses_cols:
+            self._conn.execute(
+                "ALTER TABLE courses ADD COLUMN real_dir TEXT"
+                " NOT NULL DEFAULT ''")
+        self._conn.commit()
 
     def close(self) -> None:
         """关闭连接."""
@@ -173,13 +181,22 @@ class Storage:
 
     # ---- 课程 ----
 
-    def add_course(self, name: str) -> int:
-        """新建课程, 返回课程 id."""
+    def add_course(self, name: str, real_dir: str = "") -> int:
+        """新建课程(可带真实文件目录), 返回课程 id."""
         cur = self._conn.execute(
-            "INSERT INTO courses (name, created_at) VALUES (?, ?)", (name, time.time())
+            "INSERT INTO courses (name, real_dir, created_at)"
+            " VALUES (?, ?, ?)", (name, real_dir or "", time.time())
         )
         self._conn.commit()
         return cur.lastrowid
+
+    def set_course_real_dir(self, course_id: int, real_dir: str) -> bool:
+        """修改课程真实文件目录; 课程不存在返回 False."""
+        cur = self._conn.execute(
+            "UPDATE courses SET real_dir = ? WHERE id = ?",
+            (real_dir or "", course_id))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     def list_courses(self) -> list:
         """全部课程, 按创建时间排序."""

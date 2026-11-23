@@ -165,8 +165,9 @@ class LearnActions:
             return ActionResult(False, f"缓存中找不到文件: {remote_id}")
         if not name:
             name = self._learn_display_name(kind, remote_id, wlkcid)
-        out_dir = out_dir or self.config.get("learn", {}).get(
-            "download_dir", "") or default_learn_download_dir()
+        flat = False
+        if out_dir is None:
+            out_dir, flat = self._learn_download_root(wlkcid)
         context, failure = self._learn_context()
         if failure is not None:
             return failure
@@ -174,7 +175,7 @@ class LearnActions:
         try:
             result = download_learn_file(
                 self.storage, client, kind, remote_id, wlkcid, out_dir,
-                name, overwrite=overwrite)
+                name, overwrite=overwrite, flat=flat)
             self._learn_save_session(store, session, jar)
         except SessionExpiredError as exc:
             return ActionResult(False, str(exc), {"state": "expired"})
@@ -197,6 +198,24 @@ class LearnActions:
         """课件 wjid -> wlkcid(经缓存查找)."""
         row = self.storage.learn_find_file(wjid)
         return row["wlkcid"] if row is not None else None
+
+    def _learn_download_root(self, wlkcid: str) -> tuple:
+        """下载根目录决策(2026-11-23 todo#3), 返回 (out_dir, flat).
+
+        学堂课关联了本地课程且课程设有真实文件目录时, 直接用该目录
+        (flat=True, 不再按学堂课名建子目录); 否则回落 config
+        learn.download_dir / 默认目录(旧语义, 按课名建子目录).
+        """
+        for row in self.storage.learn_list_courses():
+            if row["wlkcid"] != wlkcid:
+                continue
+            if row["course_id"] is not None:
+                real_dir = self.course_real_dir(row["course_id"])
+                if real_dir:
+                    return real_dir, True
+            break
+        return (self.config.get("learn", {}).get("download_dir", "")
+                or default_learn_download_dir()), False
 
     def _learn_display_name(self, kind: str, remote_id: str,
                             wlkcid: str) -> str:

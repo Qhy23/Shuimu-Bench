@@ -14,6 +14,14 @@ app:
 course:
   default_name: "未分组"          # 空工作区时自动创建的默认课程名
 
+workspace:
+  root: ""                       # 课程文件管理区根目录; 新建课程时在其下自动
+                                 # 建同名子目录, 作为课程真实文件目录的默认
+                                 # 选项(GUI 建课时可改选其他现有目录, 记录在
+                                 # 库里, 可经 设置文件目录/set-course-dir 修改;
+                                 # 学堂下载默认落课程目录);
+                                 # 留空用 data/courses(打包版为用户数据目录)
+
 organize:
   fallback_category: "其他"       # 未匹配扩展名的归类
   categories:                     # 整理规则: 类别 -> 扩展名列表(小写带点)

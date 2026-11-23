@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from shuimu.core.config import CONFIG_FIELDS, get_field, normalize_field
+from shuimu.core.paths import default_courses_workspace
 from shuimu.gui import theme
 from shuimu.gui.dialogs import ok_cancel_box, warn
 
@@ -132,15 +133,24 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(page, "学期")
 
     def _build_paths_page(self) -> None:
-        """文件与目录页: 回收站目录与学堂下载根目录(空串用各自默认)."""
+        """文件与目录页: 管理区/回收站/学堂下载目录(空串用各自默认)."""
         page = QWidget(self.tabs)
         form = QFormLayout(page)
+        ws_row = _path_row(
+            page, self._baseline["workspace.root"],
+            f"课程文件的统一存放区, 建课自动建同名子目录; 空 = 默认 "
+            f"{default_courses_workspace()}")
+        ws_row.setToolTip("新建课程的文件目录默认选项取自这里; "
+                          "已有课程的目录不受改动影响")
+        self._editors["workspace.root"] = ws_row.text
+        form.addRow(_label("workspace.root"), ws_row)
         trash_row = _path_row(page, self._baseline["fileops.trash_dir"],
                               "空 = 系统回收站(Windows 回收站/XDG Trash)")
         self._editors["fileops.trash_dir"] = trash_row.text
         form.addRow(_label("fileops.trash_dir"), trash_row)
         learn_row = _path_row(page, self._baseline["learn.download_dir"],
-                              "空 = 默认 data/learn/<课名>/")
+                              "空 = 默认 data/learn/<课名>/; 课程设有"
+                              "文件目录时优先落课程目录")
         self._editors["learn.download_dir"] = learn_row.text
         form.addRow(_label("learn.download_dir"), learn_row)
         self.tabs.addTab(page, "文件与目录")

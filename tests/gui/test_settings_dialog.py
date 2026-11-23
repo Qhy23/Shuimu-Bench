@@ -59,7 +59,7 @@ class TestBuildAndCollect:
         """只有改动过的键进入差异."""
         dialog._editors["fileops.trash_dir"] = lambda: "/new/trash"
         changes, errors = dialog._collect()
-        assert errors == []
+        assert not errors
         assert changes == {"fileops.trash_dir": "/new/trash"}
 
     def test_collect_normalizes_paths(self, dialog):
@@ -139,7 +139,7 @@ class TestMainWindowWiring:
         class _StubDialog:
             """替身: 无表单, 固定返回一组改动."""
 
-            def __init__(self, config, parent=None):
+            def __init__(self, _config, _parent=None):
                 self._changes = {"app.theme": "light",
                                  "schedule.week_count": 18}
 
@@ -199,3 +199,17 @@ class TestMainWindowWiring:
             assert window.ctl.config["schedule"]["week_count"] == before
         finally:
             storage.close()
+
+
+class TestWorkspaceRootField:
+    """课程文件管理区字段(文件与目录页)."""
+
+    def test_field_collects_diff(self, qtbot):
+        """初值为空, 改动进入差异收集."""
+        widget = SettingsDialog(_config())
+        qtbot.addWidget(widget)
+        assert widget._editors["workspace.root"]() == ""
+        widget._editors["workspace.root"] = lambda: "/new/ws"
+        changes, errors = widget._collect()
+        assert not errors
+        assert changes == {"workspace.root": "/new/ws"}

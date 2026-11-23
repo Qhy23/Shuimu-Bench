@@ -5,7 +5,9 @@ from pathlib import Path
 from PySide6.QtWidgets import QMessageBox
 
 from shuimu.core import pluginman
+from shuimu.core import config as config_module
 from shuimu.core.storage import Storage
+from shuimu.gui import course_files
 from shuimu.gui.main_window import MainWindow
 from tests.plugin_util import make_plugin_dir
 
@@ -132,7 +134,9 @@ class TestMenus:
         """四类节点菜单条目各按设计."""
         window, _s, _c, _f1, _f2, _rid, course = _setup(qtbot, tmp_path)
         assert _texts(window._build_course_menu(course)) \
-            == ["新建课程", "新建目录", "添加链接", "", "刷新", "", "删除课程"]
+            == ["新建课程", "新建目录", "添加链接", "",
+                "设置文件目录...", "打开文件目录", "", "刷新", "",
+                "删除课程"]
         assert _texts(window._build_course_menu(None)) \
             == ["新建课程", "", "刷新"]
         folder_node = course.child(0)
@@ -336,3 +340,147 @@ class TestMoveAndRegister:
         assert storage.get_resource(rid) is None
         assert (tmp_path / "a.txt").exists()
         storage.close()
+
+
+class _FakeDirDialog:
+    """替代 QFileDialog.getExistingDirectory 的假件(返回固定目录).
+
+    记录调用时的种子目录, 供断言"默认选项为管理区自动目录";
+    附带 Option.ShowDirsOnly 占位以匹配真实接口.
+    """
+
+    def __init__(self, picked):
+        """picked 为选择器将返回的目录("" 模拟取消)."""
+        self._picked = picked
+        self.seeds = []
+
+    def instance(self):
+        """返回与 Qt 同名方法的轻量对象."""
+        dialog = self
+
+        class _Shim:
+            """静态方法形态."""
+
+            # pylint: disable=invalid-name
+            class Option:
+                """ShowDirsOnly 占位."""
+
+                ShowDirsOnly = 0x00000001
+
+            @staticmethod
+            def getExistingDirectory(*args, **_kwargs):
+                """记录种子目录(第 3 个位置参数)并返回固定结果."""
+                dialog.seeds.append(args[2] if len(args) > 2 else "")
+                return dialog._picked
+        return _Shim()
+
+
+class TestCourseRealDirFlow:
+    """建课目录选择流程与课程目录右键操作(流程体在 gui/course_files)."""
+
+    def _window(self, qtbot, tmp_path):
+        """构造主窗口(隔离路径由 conftest 负责)."""
+        storage = Storage(str(tmp_path / "rd.db"))
+        window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                            links_path=str(tmp_path / "l.yaml"))
+        qtbot.addWidget(window)
+        return window, storage
+
+    def test_add_course_picks_real_dir(self, qtbot, tmp_path, monkeypatch):
+        """建课: 名称 -> 目录选择器(种子为管理区同名目录) -> 落库."""
+        window, storage = self._window(qtbot, tmp_path)
+        monkeypatch.setattr("shuimu.gui.course_files.QInputDialog",
+                            _FakeInput("数据结构"))
+        picked = tmp_path / "chosen"
+        picked.mkdir()
+        fake = _FakeDirDialog(str(picked))
+        monkeypatch.setattr("shuimu.gui.course_files.QFileDialog",
+                            fake.instance())
+        window._add_course()
+        try:
+            courses = {row["name"]: row for row in storage.list_courses()}
+            assert "数据结构" in courses
+            assert courses["数据结构"]["real_dir"] == str(picked)
+            expected_seed = str(Path(config_module.default_courses_workspace())
+                                / "数据结构")
+            assert fake.seeds == [expected_seed]  # 默认选项 = 管理区自动目录
+            assert Path(expected_seed).is_dir()   # 自动目录已建出
+        finally:
+            storage.close()
+
+    def test_add_course_cancel_cleans_empty_dir(self, qtbot, tmp_path,
+                                                monkeypatch):
+        """选择器取消: 不建课, 预建空目录被清理."""
+        window, storage = self._window(qtbot, tmp_path)
+        monkeypatch.setattr("shuimu.gui.course_files.QInputDialog",
+                            _FakeInput("取消课"))
+        monkeypatch.setattr("shuimu.gui.course_files.QFileDialog",
+                            _FakeDirDialog("").instance())
+        window._add_course()
+        try:
+            names = [row["name"] for row in storage.list_courses()]
+            assert "取消课" not in names  # 只剩默认课程
+            assert not (Path(config_module.default_courses_workspace()) / "取消课").exists()
+            assert "已取消" in window.statusBar().currentMessage()
+        finally:
+            storage.close()
+
+    def test_add_course_duplicate_early_return(self, qtbot, tmp_path,
+                                               monkeypatch):
+        """重名在弹选择器之前就被拦下."""
+        window, storage = self._window(qtbot, tmp_path)
+        assert storage.add_course("重复课") > 0
+        monkeypatch.setattr("shuimu.gui.course_files.QInputDialog",
+                            _FakeInput("重复课"))
+        fake = _FakeDirDialog(str(tmp_path))
+        monkeypatch.setattr("shuimu.gui.course_files.QFileDialog",
+                            fake.instance())
+        window._add_course()
+        try:
+            assert not fake.seeds  # 未到目录选择一步
+            assert "已存在" in window.statusBar().currentMessage()
+        finally:
+            storage.close()
+
+    def test_course_menu_has_dir_actions(self, qtbot, tmp_path):
+        """课程右键菜单含 设置/打开文件目录."""
+        window, storage = self._window(qtbot, tmp_path)
+        try:
+            top = window.course_tree.topLevelItem(0)  # 默认课程
+            actions = [action.text()
+                       for action in window._build_course_menu(top).actions()]
+            assert "设置文件目录..." in actions
+            assert "打开文件目录" in actions
+        finally:
+            storage.close()
+
+    def test_set_course_dir(self, qtbot, tmp_path, monkeypatch):
+        """设置文件目录: 选择器种子为当前目录, 落库并刷新提示."""
+        window, storage = self._window(qtbot, tmp_path)
+        cid = storage.add_course("改目录课", str(tmp_path / "old"))
+        window.reload_courses()
+        new_dir = tmp_path / "new"
+        new_dir.mkdir()
+        fake = _FakeDirDialog(str(new_dir))
+        monkeypatch.setattr("shuimu.gui.course_files.QFileDialog",
+                            fake.instance())
+        course_files.set_course_dir_flow(window, cid)
+        try:
+            assert fake.seeds == [str(tmp_path / "old")]
+            assert storage.get_course(cid)["real_dir"] == str(new_dir)
+            assert "已设" in window.statusBar().currentMessage()
+        finally:
+            storage.close()
+
+    def test_course_tooltip_shows_real_dir(self, qtbot, tmp_path):
+        """课程节点悬浮提示含文件目录(未设置则不出现该行)."""
+        window, storage = self._window(qtbot, tmp_path)
+        storage.add_course("提示课", str(tmp_path / "dir"))
+        window.reload_courses()
+        try:
+            tips = [window.course_tree.topLevelItem(index).toolTip(0)
+                    for index in range(window.course_tree.topLevelItemCount())]
+            assert any("文件目录" in tip and "提示课" in tip for tip in tips)
+            assert any("文件目录" not in tip for tip in tips)  # 未分组无
+        finally:
+            storage.close()

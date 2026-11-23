@@ -7,6 +7,7 @@
 
 示例:
   python cli.py add-course 高等数学
+  python cli.py add-course 线性代数 --dir ~/courses/线性代数   (指定真实文件目录)
   python cli.py add 1 /path/to/file.pdf
   python cli.py resources 1
   python cli.py search 关键词
@@ -108,6 +109,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_add_course = sub.add_parser("add-course", help="新建课程")
     p_add_course.add_argument("name")
+    p_add_course.add_argument(
+        "--dir", dest="real_dir", default=None, metavar="PATH",
+        help="课程真实文件目录(须为现有目录; 缺省用管理区内自动建出的"
+             "同名目录)")
+
+    p_set_dir = sub.add_parser(
+        "set-course-dir", help="修改课程真实文件目录(下载默认地址)")
+    p_set_dir.add_argument("course_id", type=int)
+    p_set_dir.add_argument("path", help="新的文件目录(须为现有目录)")
 
     p_del_course = sub.add_parser("del-course", help="删除课程及其资源索引(不动磁盘)")
     p_del_course.add_argument("course_id", type=int)
@@ -483,7 +493,8 @@ def _cmd_rm_event(ctl: Controller, args) -> int:
     return _emit(ctl.remove_event(section, old, whole_series=args.series))
 
 
-_WORKSPACE_COMMANDS = ("courses", "add-course", "del-course", "add",
+_WORKSPACE_COMMANDS = ("courses", "add-course", "del-course",
+                       "set-course-dir", "add",
                        "resources", "remove", "search", "organize", "log")
 
 _LINKS_COMMANDS = ("links", "add-link", "edit-link", "rm-link", "open-link")
@@ -525,9 +536,15 @@ def _run_workspace_command(ctl: Controller, args) -> int:
     """执行工作区相关子命令."""
     if args.command == "courses":
         for course in ctl.storage.list_courses():
-            print(f"#{course['id']} {course['name']}")
+            line = f"#{course['id']} {course['name']}"
+            if course["real_dir"]:
+                line += f" | 文件目录: {course['real_dir']}"
+            print(line)
     elif args.command == "add-course":
-        return _emit(ctl.add_course(args.name))
+        return _emit(ctl.add_course(args.name,
+                                    real_dir=args.real_dir))
+    elif args.command == "set-course-dir":
+        return _emit(ctl.set_course_real_dir(args.course_id, args.path))
     elif args.command == "del-course":
         return _emit(ctl.delete_course(args.course_id))
     elif args.command == "add":

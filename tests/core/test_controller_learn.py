@@ -242,6 +242,35 @@ class TestLearnDownload:
         assert not result.ok and "找不到" in result.message
         assert transport.requests == []
 
+    def test_download_default_course_real_dir(self, ctl_learn, tmp_path):
+        """未指定 out_dir: 关联课程设有真实文件目录时直接落该目录."""
+        controller, transport, tmp_path = ctl_learn
+        enable_learn(controller)
+        real_dir = tmp_path / "course-files"
+        real_dir.mkdir()
+        local = controller.add_course(
+            "AI 编程", real_dir=str(real_dir)).detail["course_id"]
+        seed_cache(controller, link_course=local)
+        self._download_routes(transport)
+        result = controller.learn_download("file", "WJ1")
+        assert result.ok
+        assert result.detail["path"] == str(real_dir / "讲义一.pdf")
+        assert controller.course_real_dir(local) == str(real_dir)
+
+    def test_download_default_fallback_without_real_dir(
+            self, ctl_learn, tmp_path):
+        """课程未设目录: 回落 config learn.download_dir, 按课名建子目录."""
+        controller, transport, tmp_path = ctl_learn
+        enable_learn(controller)
+        out = tmp_path / "downloads"
+        controller.config["learn"]["download_dir"] = str(out)
+        local = controller.storage.add_course("AI 编程")  # 无 real_dir
+        seed_cache(controller, link_course=local)
+        self._download_routes(transport)
+        result = controller.learn_download("file", "WJ1")
+        assert result.ok
+        assert result.detail["path"] == str(out / "AI 编程" / "讲义一.pdf")
+
 
 class TestHomeworkDetail:
     """作业描述缓存."""

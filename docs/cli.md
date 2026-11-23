@@ -26,8 +26,10 @@ REPL 由 readline 提供上下历史与 Tab 补全; 两种方式参数完全一�
 索引只存引用: 登记不移动不复制文件; 删除索引条目不动磁盘. 文件被外部移动/删除后条目保留并标"失效", 内容变化标"已变更".
 
 ```bash
-python cli.py courses                    # 列出全部课程
-python cli.py add-course 高等数学         # 新建课程
+python cli.py courses                    # 列出全部课程(含文件目录)
+python cli.py add-course 高等数学         # 新建课程(管理区自动建同名目录)
+python cli.py add-course 线性代数 --dir ~/courses/线代   # 指定现有目录为文件目录
+python cli.py set-course-dir 2 ~/courses/新目录          # 修改课程文件目录
 python cli.py del-course 2               # 删除课程及其索引(不动磁盘文件)
 python cli.py add 1 /path/to/file.pdf    # 登记文件/目录/链接(http(s) 开头自动识别为链接)
 python cli.py resources 1                # 列出课程资源与状态(失效/已变更/ok)
@@ -36,6 +38,12 @@ python cli.py search 关键词              # 跨课程搜索(子串, 大小写�
 ```
 
 同一文件可以登记进多门课; `add` 的第一个参数是课程 id(`courses` 输出的 `#N`).
+
+**课程文件目录**: 每门课有一个真实文件目录, 新建课程时在课程文件管理区
+(config `workspace.root`, 默认 data/courses, 可在设置对话框修改)自动建出
+同名目录作为默认选项(GUI 建课会弹目录选择器, CLI 用 `--dir` 覆盖);
+`set-course-dir` 可随时修改. 学堂课件/附件下载在未指定目录时默认落到
+关联课程的文件目录.
 
 ## 目录整理
 

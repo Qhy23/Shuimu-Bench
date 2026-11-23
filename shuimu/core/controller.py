@@ -17,8 +17,10 @@ from shuimu.core.config import (
     semester_week_count,
     set_field,
     update_user_config,
+    workspace_root_value,
 )
 from shuimu.core import fileops, trash
+from shuimu.core.workspace import ensure_course_workspace_dir
 from shuimu.core.organize import build_plan, execute_plan
 from shuimu.core.campus import SessionStore
 from shuimu.core.campus_actions import CampusActions
@@ -165,13 +167,71 @@ class Controller(CampusActions, FolderActions, LearnActions,
         return ActionResult(True, message,
                             {"changes": normalized, "applied": applied})
 
-    def add_course(self, name: str) -> ActionResult:
-        """新建课程."""
+    def course_exists(self, name: str) -> bool:
+        """课程名是否已存在(建课前预检, 防目录先行建出后才发现重名)."""
+        return any(row["name"] == name
+                   for row in self.storage.list_courses())
+
+    def prepare_course_dir(self, name: str) -> str:
+        """在课程文件管理区内预建课程同名目录, 返回路径(失败回 "").
+
+        建课前供 GUI 目录选择器定位默认选项; 建课动作内部也会兜底再建.
+        """
+        name = name.strip()
+        if not name:
+            return ""
+        try:
+            return ensure_course_workspace_dir(
+                workspace_root_value(self.config), name)
+        except OSError:
+            return ""
+
+    def add_course(self, name: str,
+                   real_dir: str = None) -> ActionResult:
+        """新建课程: 自动在管理区建同名目录作为真实文件目录默认值.
+
+        real_dir 为用户显式选择的现有目录(不存在则拒绝); 缺省回落
+        管理区内自动建出的目录(建盘失败则留空, 下载回落旧默认).
+        """
         name = name.strip()
         if not name:
             return ActionResult(False, "课程名不能为空")
-        cid = self.storage.add_course(name)
-        return ActionResult(True, f"已建课程 #{cid} {name}", {"course_id": cid})
+        if self.course_exists(name):
+            return ActionResult(False, f"课程已存在: {name}")
+        chosen = (real_dir or "").strip()
+        if chosen and not os.path.isdir(chosen):
+            return ActionResult(False, f"目录不存在: {chosen}")
+        auto_dir = self.prepare_course_dir(name)
+        chosen = chosen or auto_dir
+        cid = self.storage.add_course(name, chosen)
+        self.storage.log_operation(
+            "add_course", path_snapshot=name, detail={"real_dir": chosen})
+        message = f"已建课程 #{cid} {name}"
+        if chosen:
+            message += f"(文件目录 {chosen})"
+        return ActionResult(True, message,
+                            {"course_id": cid, "real_dir": chosen})
+
+    def set_course_real_dir(self, course_id: int,
+                            real_dir: str) -> ActionResult:
+        """修改课程真实文件目录(须为现有目录; 下载默认地址随之改变)."""
+        course = self.storage.get_course(course_id)
+        if course is None:
+            return ActionResult(False, f"课程不存在: #{course_id}")
+        real_dir = (real_dir or "").strip()
+        if not os.path.isdir(real_dir):
+            return ActionResult(False, f"目录不存在: {real_dir}")
+        self.storage.set_course_real_dir(course_id, real_dir)
+        self.storage.log_operation(
+            "set_course_real_dir", path_snapshot=course["name"],
+            detail={"real_dir": real_dir})
+        return ActionResult(True, f"已设 {course['name']} 文件目录: {real_dir}",
+                            {"real_dir": real_dir})
+
+    def course_real_dir(self, course_id: int) -> str:
+        """课程真实文件目录(未设/课程不存在返回 "")."""
+        course = self.storage.get_course(course_id)
+        return course["real_dir"] if course is not None else ""
 
     def delete_course(self, course_id: int) -> ActionResult:
         """删除课程, 级联移除其资源索引(磁盘文件不动)."""

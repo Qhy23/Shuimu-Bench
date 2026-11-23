@@ -8,6 +8,7 @@ from datetime import date, time
 import pytest
 import yaml
 
+from shuimu.core import config as config_module
 from shuimu.core.config import DEFAULTS
 from shuimu.core.controller import Controller, detect_kind
 from shuimu.core.quicklinks import QuickLink
@@ -913,3 +914,82 @@ class TestConfigSet:
             assert not result.ok and "没有需要保存的改动" in result.message
         finally:
             storage.close()
+
+
+class TestCourseRealDir:
+    """课程真实文件目录: 建课自动建目录, 显式选择, 修改与查询."""
+
+    def _ws_root(self):
+        """本测试组的管理区根(由根 conftest 隔离到 tmp).
+
+        经模块属性访问以命中 conftest 的 monkeypatch 锚点.
+        """
+        return config_module.default_courses_workspace()
+
+    def test_add_course_creates_workspace_dir(self, ctl):
+        """默认: 管理区内自动建同名目录并记录为 real_dir."""
+        result = ctl.add_course("高等数学")
+        assert result.ok
+        real_dir = result.detail["real_dir"]
+        assert real_dir == os.path.join(self._ws_root(), "高等数学")
+        assert os.path.isdir(real_dir)
+        assert ctl.course_real_dir(result.detail["course_id"]) == real_dir
+        assert "文件目录" in result.message
+        ops = ctl.storage.list_operations()
+        assert ops[0]["action"] == "add_course"
+        assert json.loads(ops[0]["detail"])["real_dir"] == real_dir
+
+    def test_add_course_explicit_dir(self, ctl, tmp_path):
+        """显式指定现有目录: 记录该目录, 管理区同名目录仍建出(默认选项)."""
+        chosen = tmp_path / "my-course"
+        chosen.mkdir()
+        result = ctl.add_course("线性代数", real_dir=str(chosen))
+        assert result.ok
+        assert result.detail["real_dir"] == str(chosen)
+        assert os.path.isdir(os.path.join(self._ws_root(), "线性代数"))
+
+    def test_add_course_rejects_missing_dir(self, ctl, tmp_path):
+        """显式目录不存在: 拒绝且不建课不建目录."""
+        result = ctl.add_course("新课", real_dir=str(tmp_path / "nope"))
+        assert not result.ok and "目录不存在" in result.message
+        assert ctl.storage.list_courses() == [] or all(
+            row["name"] != "新课" for row in ctl.storage.list_courses())
+
+    def test_add_course_duplicate_name(self, ctl):
+        """重名拒绝(此前会撞 UNIQUE 裸抛), 且不预建目录."""
+        assert ctl.add_course("同一门课").ok
+        result = ctl.add_course("同一门课")
+        assert not result.ok and "课程已存在" in result.message
+        assert not os.path.exists(os.path.join(self._ws_root(),
+                                               "同一门课", "x"))
+
+    def test_add_course_dir_failure_degrades(self, ctl, monkeypatch):
+        """管理区建盘失败: 课程仍建立, real_dir 留空."""
+        monkeypatch.setattr(
+            "shuimu.core.controller.workspace_root_value",
+            lambda cfg: "/proc/no-such-place/courses")
+        result = ctl.add_course("无盘课程")
+        assert result.ok and result.detail["real_dir"] == ""
+        assert "文件目录" not in result.message
+
+    def test_prepare_course_dir(self, ctl):
+        """预建目录返回路径(GUI 选择器定位用); 空名返回空."""
+        path = ctl.prepare_course_dir("预备课")
+        assert path == os.path.join(self._ws_root(), "预备课")
+        assert os.path.isdir(path)
+        assert ctl.prepare_course_dir("  ") == ""
+
+    def test_set_course_real_dir(self, ctl, tmp_path):
+        """修改目录: 须为现有目录, 留痕, course_real_dir 同步."""
+        cid = ctl.add_course("可改课").detail["course_id"]
+        new_dir = tmp_path / "elsewhere"
+        new_dir.mkdir()
+        result = ctl.set_course_real_dir(cid, str(new_dir))
+        assert result.ok
+        assert ctl.course_real_dir(cid) == str(new_dir)
+        assert ctl.storage.list_operations()[0]["action"] == \
+            "set_course_real_dir"
+        bad = ctl.set_course_real_dir(cid, str(tmp_path / "nope"))
+        assert not bad.ok and "目录不存在" in bad.message
+        unknown = ctl.set_course_real_dir(999, str(new_dir))
+        assert not unknown.ok and "课程不存在" in unknown.message

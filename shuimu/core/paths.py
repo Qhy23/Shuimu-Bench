@@ -141,3 +141,15 @@ def default_workspace_root() -> str:
     if os.path.isdir(content):
         return content
     return os.path.expanduser("~")
+
+
+def default_courses_workspace() -> str:
+    """课程文件管理区默认根目录(2026-11-23 todo#3).
+
+    管理区下每个课程一个直接子目录, 作为课程真实文件目录的默认选项;
+    config workspace.root 可覆盖. 同款 dev/frozen 分叉: dev 在项目
+    data/courses(不入仓库), frozen 在用户数据目录.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.join(user_data_dir(), "courses")
+    return os.path.join(project_root(), "data", "courses")

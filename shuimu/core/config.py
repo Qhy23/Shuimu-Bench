@@ -15,6 +15,7 @@ from datetime import date
 import yaml
 
 from shuimu.core.paths import (
+    default_courses_workspace,
     project_root,
     user_data_dir,
     user_themes_dir,
@@ -36,6 +37,9 @@ DEFAULTS = {
     },
     "course": {
         "default_name": "未分组",
+    },
+    "workspace": {
+        "root": "",  # 课程文件管理区根目录; 空 = data/courses(frozen 为用户数据目录)
     },
     "organize": {
         "fallback_category": "其他",
@@ -154,6 +158,13 @@ def trash_dir_value(cfg: dict) -> str:
     return raw if isinstance(raw, str) else ""
 
 
+def workspace_root_value(cfg: dict) -> str:
+    """课程文件管理区有效根目录: 配置值(去空白)或默认位置(paths 层分叉)."""
+    raw = (cfg.get("workspace") or {}).get("root", "")
+    root = raw.strip() if isinstance(raw, str) else ""
+    return root or default_courses_workspace()
+
+
 def theme_name_value(cfg: dict) -> str:
     """提取主题 id; 缺省/非字符串返回 "dark".
 
@@ -182,6 +193,7 @@ CONFIG_FIELDS = {
     "organize.categories": {"type": "categories",
                             "label": "整理类别规则"},
     "fileops.trash_dir": {"type": "path", "label": "文件页回收站目录"},
+    "workspace.root": {"type": "path", "label": "课程文件管理区"},
     "learn.download_dir": {"type": "path", "label": "学堂下载根目录"},
     "ai.max_context_chars": {"type": "int", "label": "上下文总字符预算",
                              "min": 1000, "max": 2000000},

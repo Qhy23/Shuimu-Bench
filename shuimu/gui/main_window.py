@@ -45,8 +45,8 @@ from shuimu.core.controller import Controller
 from shuimu.core.paths import user_themes_dir
 from shuimu.core.storage import Storage
 from shuimu.core.url_open import wslview_open as _wslview_open
-from shuimu.gui import artwork, dialogs, favicons, file_icons, \
-    plugin_menu, theme
+from shuimu.gui import artwork, course_files, dialogs, favicons, \
+    file_icons, plugin_menu, theme
 from shuimu.gui.dialogs import LogPreviewDialog, confirm_network_enable, warn
 from shuimu.gui.file_page import FileBrowserPage
 from shuimu.gui.links_page import LinksPage
@@ -510,7 +510,10 @@ class MainWindow(QMainWindow):
             node = QTreeWidgetItem(self.course_tree, [course["name"]])
             node.setData(0, ROLE_COURSE_ID, course["id"])
             node.setData(0, ROLE_RESOURCE_KIND, "course")
-            node.setToolTip(0, f"课程: {course['name']}")
+            tip = f"课程: {course['name']}"
+            if course["real_dir"]:
+                tip += f"\n文件目录: {course['real_dir']}"
+            node.setToolTip(0, tip)
             node.setIcon(0, QIcon(artwork.kind_icon(
                 "course", size=icon_size,
                 color=theme.course_color(course["name"]))))
@@ -625,9 +628,9 @@ class MainWindow(QMainWindow):
         """构造右键菜单(与弹出分离, 便于测试); 操作全部整合于此.
 
         空白: 新建课程/刷新(无课程语境, 不给课程内操作); 课程: 另加
-        新建目录/添加链接/删除课程; 文件夹: 新建子目录/添加链接/
-        重命名/移动到/删除; 文件索引: 打开/定位/移动到/移除索引;
-        链接: 打开/移动到/移除索引.
+        新建目录/添加链接/设置文件目录/打开文件目录/删除课程;
+        文件夹: 新建子目录/添加链接/重命名/移动到/删除;
+        文件索引: 打开/定位/移动到/移除索引; 链接: 打开/移动到/移除索引.
         """
         menu = QMenu(self.course_tree)
         if item is None:
@@ -636,9 +639,15 @@ class MainWindow(QMainWindow):
             menu.addAction("刷新", self.reload_courses)
             return menu
         if item.data(0, ROLE_COURSE_ID) is not None:
+            cid = item.data(0, ROLE_COURSE_ID)
             menu.addAction("新建课程", self._add_course)
             menu.addAction("新建目录", self._folder_create)
             menu.addAction("添加链接", self._add_link)
+            menu.addSeparator()
+            menu.addAction("设置文件目录...",
+                           lambda: course_files.set_course_dir_flow(self, cid))
+            menu.addAction("打开文件目录",
+                           lambda: course_files.open_course_dir(self, cid))
             menu.addSeparator()
             menu.addAction("刷新", self.reload_courses)
             menu.addSeparator()
@@ -855,13 +864,8 @@ class MainWindow(QMainWindow):
         return parent.data(0, ROLE_COURSE_ID) if parent is not None else None
 
     def _add_course(self) -> None:
-        name, ok = QInputDialog.getText(self, "新建课程", "课程名称:")
-        if not ok:
-            return
-        result = self.ctl.add_course(name)
-        self.statusBar().showMessage(result.message)
-        if result.ok:
-            self.reload_courses()
+        """新建课程(流程体在 gui/course_files.add_course_flow)."""
+        course_files.add_course_flow(self)
 
     def _add_link(self) -> None:
         course_id, folder_id = self._current_target_folder()
