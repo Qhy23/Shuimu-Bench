@@ -126,3 +126,39 @@ class TestRealDirBackfill:
                 assert controller.course_real_dir(row["id"]) == ""
         finally:
             storage.close()
+
+
+class TestAddCourseImportsContents:
+    """建课指定目录时内容递归导入左栏 (2026-11-24 todo#4)."""
+
+    def test_explicit_dir_imported_with_structure(self, ctl, tmp_path):
+        """指定目录: 顶层同名文件夹 + 子目录/文件结构一致, 双留痕."""
+        src = tmp_path / "资料"
+        (src / "第一章").mkdir(parents=True)
+        (src / "讲义.txt").write_text("x", encoding="utf-8")
+        (src / "第一章" / "a.pdf").write_text("p", encoding="utf-8")
+        result = ctl.add_course("导入课", real_dir=str(src))
+        assert result.ok
+        cid = result.detail["course_id"]
+        # as_root: 不建"资料"同名包裹文件夹, 子目录直接在课程根
+        assert result.detail["imported"] == {"folders": 1, "files": 2,
+                                             "skipped": 0}
+        assert "已导入 1 个文件夹 2 个文件" in result.message
+        folders = {row["name"]: row for row in
+                   ctl.storage.list_folders(cid)}
+        assert set(folders) == {"第一章"}
+        assert folders["第一章"]["parent_id"] is None
+        paths = {row["path_or_url"] for row in
+                 ctl.storage.list_resources(cid)}
+        assert paths == {str(src / "讲义.txt"),
+                         str(src / "第一章" / "a.pdf")}
+        actions = [op["action"] for op in ctl.storage.list_operations()]
+        assert "add_course" in actions and "import_directory" in actions
+
+    def test_default_dir_not_imported(self, ctl):
+        """缺省(管理区自动目录)不触发导入: 新目录为空, 语义留给显式指定."""
+        result = ctl.add_course("默认课")
+        assert result.ok
+        assert "imported" not in result.detail
+        assert "已导入" not in result.message
+        assert ctl.storage.list_folders(result.detail["course_id"]) == []

@@ -8,7 +8,7 @@ from shuimu.core import pluginman
 from shuimu.core import config as config_module
 from shuimu.core.storage import Storage
 from shuimu.gui import course_files
-from shuimu.gui.main_window import MainWindow
+from shuimu.gui.main_window import ROLE_COURSE_ID, MainWindow
 from tests.plugin_util import make_plugin_dir
 
 
@@ -483,5 +483,40 @@ class TestCourseRealDirFlow:
             assert any("文件目录" in tip and "提示课" in tip for tip in tips)
             # 回填后不变量: 每门课(含默认课程)都有文件目录
             assert all("文件目录" in tip for tip in tips)
+        finally:
+            storage.close()
+
+
+class TestAddCourseImportsContents:
+    """指定目录建课: 内容按结构出现在左栏 (2026-11-24 todo#4)."""
+
+    def test_picked_contents_appear_in_tree(self, qtbot, tmp_path,
+                                            monkeypatch):
+        """选中的目录内容成为课程节点下的虚拟文件夹层级."""
+        storage = Storage(str(tmp_path / "imp.db"))
+        window = MainWindow(storage, schedule_path=str(tmp_path / "s.yaml"),
+                            links_path=str(tmp_path / "l.yaml"))
+        qtbot.addWidget(window)
+        monkeypatch.setattr("shuimu.gui.course_files.QInputDialog",
+                            _FakeInput("结构课"))
+        src = tmp_path / "chosen-src"
+        (src / "子目录").mkdir(parents=True)
+        (src / "文件.txt").write_text("x", encoding="utf-8")
+        monkeypatch.setattr("shuimu.gui.course_files.QFileDialog",
+                            _FakeDirDialog(str(src)).instance())
+        window._add_course()
+        try:
+            course = None
+            for index in range(window.course_tree.topLevelItemCount()):
+                item = window.course_tree.topLevelItem(index)
+                if item.data(0, ROLE_COURSE_ID) is not None and \
+                        item.text(0) == "结构课":
+                    course = item
+                    break
+            assert course is not None
+            # 课程即目录根: 不嵌同名文件夹, 子目录/文件直接挂课程
+            assert [course.child(i).text(0)
+                    for i in range(course.childCount())] == \
+                ["子目录", "文件.txt"]
         finally:
             storage.close()

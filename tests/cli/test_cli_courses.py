@@ -76,3 +76,22 @@ class TestCourseRealDirCommands:
         code, _out, err = run_full(
             capsys, db, "set-course-dir", "99", str(tmp_path))
         assert code == 2 and "课程不存在" in err
+
+
+class TestAddCourseImport:
+    """add-course --dir: 目录内容随建课导入左栏 (2026-11-24 todo#4)."""
+
+    def test_import_reported_and_listed(self, capsys, db, tmp_path):
+        """导入计数出现在输出, resources 可见条目."""
+        src = tmp_path / "src"
+        (src / "d").mkdir(parents=True)
+        (src / "f.txt").write_text("x", encoding="utf-8")
+        (src / "d" / "g.pdf").write_text("p", encoding="utf-8")
+        code, out, _err = run_full(capsys, db, "add-course", "导入课",
+                                   "--dir", str(src))
+        assert code == 0 and "已导入 1 个文件夹 2 个文件" in out
+        code, out, _err = run_full(capsys, db, "courses")
+        assert "导入课" in out
+        for token in (str(src / "f.txt"), str(src / "d" / "g.pdf")):
+            code, out, _err = run_full(capsys, db, "resources", "2")
+            assert token in out

@@ -206,8 +206,10 @@ class Controller(CampusActions, FolderActions, LearnActions,
                    real_dir: str = None) -> ActionResult:
         """新建课程: 自动在管理区建同名目录作为真实文件目录默认值.
 
-        real_dir 为用户显式选择的现有目录(不存在则拒绝); 缺省回落
-        管理区内自动建出的目录(建盘失败则留空, 下载回落旧默认).
+        real_dir 为用户显式选择的现有目录(不存在则拒绝), 其内容随建课
+        递归导入左栏索引, 课程自身即该目录的根(as_root, 不嵌同名文件
+        夹, 2026-11-24 todo#4); 缺省回落管理区内自动建出的目录(新建为
+        空, 无可导入), 建盘失败则留空, 下载回落旧默认.
         """
         name = name.strip()
         if not name:
@@ -225,29 +227,22 @@ class Controller(CampusActions, FolderActions, LearnActions,
         message = f"已建课程 #{cid} {name}"
         if chosen:
             message += f"(文件目录 {chosen})"
-        return ActionResult(True, message,
-                            {"course_id": cid, "real_dir": chosen})
-
-    def set_course_real_dir(self, course_id: int,
-                            real_dir: str) -> ActionResult:
-        """修改课程真实文件目录(须为现有目录; 下载默认地址随之改变)."""
-        course = self.storage.get_course(course_id)
-        if course is None:
-            return ActionResult(False, f"课程不存在: #{course_id}")
-        real_dir = (real_dir or "").strip()
-        if not os.path.isdir(real_dir):
-            return ActionResult(False, f"目录不存在: {real_dir}")
-        self.storage.set_course_real_dir(course_id, real_dir)
-        self.storage.log_operation(
-            "set_course_real_dir", path_snapshot=course["name"],
-            detail={"real_dir": real_dir})
-        return ActionResult(True, f"已设 {course['name']} 文件目录: {real_dir}",
-                            {"real_dir": real_dir})
-
-    def course_real_dir(self, course_id: int) -> str:
-        """课程真实文件目录(未设/课程不存在返回 "")."""
-        course = self.storage.get_course(course_id)
-        return course["real_dir"] if course is not None else ""
+        detail = {"course_id": cid, "real_dir": chosen}
+        if real_dir is not None:
+            # 用户显式指定目录: 内容一并导入左栏, 课程自身即该目录
+            # (不嵌同名文件夹; 失败不阻断建课)
+            imported = self.import_directory(cid, chosen, as_root=True)
+            if imported.ok:
+                detail["imported"] = {
+                    "folders": imported.detail.get("folders", 0),
+                    "files": imported.detail.get("files", 0),
+                    "skipped": imported.detail.get("skipped", 0)}
+                message += (f", 已导入 {imported.detail.get('folders', 0)}"
+                            f" 个文件夹 "
+                            f"{imported.detail.get('files', 0)} 个文件")
+            else:
+                detail["import_error"] = imported.message
+        return ActionResult(True, message, detail)
 
     def delete_course(self, course_id: int) -> ActionResult:
         """删除课程, 级联移除其资源索引(磁盘文件不动)."""
