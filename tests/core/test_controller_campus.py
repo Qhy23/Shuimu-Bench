@@ -160,6 +160,21 @@ class TestCampusActions:
         assert result.detail["state"] == "network_error"
         assert ctl._campus_store().load() is not None  # pylint: disable=protected-access
 
+    def test_status_campus_error_keeps_session(self, ctl_campus):
+        """协议层异常(XSRF 无令牌): 网络错误语义, 会话保留不冒泡."""
+        ctl, transport = ctl_campus
+        self._login_routes(transport)
+        ctl.campus_login("20231234567", "pw")
+        transport.requests.clear()
+        transport.add("GET", XSRF_URL, status=200,
+                      text="<html>no token here</html>")
+        result = ctl.campus_status(check=True)
+        assert not result.ok
+        assert result.detail["state"] == "network_error"
+        assert "校园服务异常" in result.message
+        assert "XSRF" in result.message
+        assert ctl._campus_store().load() is not None  # pylint: disable=protected-access
+
     def test_status_not_logged_in(self, ctl_campus):
         """无会话: 未登录."""
         ctl, _transport = ctl_campus

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from PySide6.QtWidgets import QLineEdit
 
-from shuimu.core.campus import TwoFactorOptions
+from shuimu.core.campus import CampusError, TwoFactorOptions
 from shuimu.core.controller import ActionResult
 from shuimu.plugins.campus.campus_tab import (
     PAGE_DISABLED,
@@ -244,3 +244,28 @@ class TestTwoFactorDialog:
         assert dialog.answer() == ("sms", "654321", True)
         # 验证码框为掩码输入
         assert dialog.code_edit.echoMode() == QLineEdit.EchoMode.Password
+
+
+class TestRefreshRobustness:
+    """刷新会话的异常兜底: 未预期错误必须弹提示而非裸 traceback."""
+
+    def test_unexpected_error_shows_warning(self, qtbot, monkeypatch):
+        """动作抛 CampusError(修前正是裸 traceback 的路径) -> warn 提示."""
+        class RaisingController(FakeController):
+            """联网校验恒抛协议异常的替身."""
+
+            def campus_status(self, check=False):
+                if check:
+                    raise CampusError("无法获取 XSRF 令牌(会话可能已失效)")
+                return super().campus_status(check=False)
+
+        warned = []
+        monkeypatch.setattr("shuimu.plugins.campus.campus_tab.warn",
+                            lambda *args: warned.append(args))
+        monkeypatch.setattr(
+            "shuimu.plugins.campus.campus_tab.traceback.print_exc",
+            lambda: None)
+        tab = make_tab(qtbot, RaisingController(status="ok", logged_in=True))
+        tab.refresh_button.click()
+        assert warned and "XSRF" in warned[0][2]
+        assert tab.refresh_button.isEnabled()  # 按钮恢复可点

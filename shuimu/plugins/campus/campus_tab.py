@@ -6,6 +6,7 @@
 """
 
 import time
+import traceback
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -278,7 +279,15 @@ class CampusTab(QWidget):
         """联网校验会话(网络异常与失效区分提示)."""
         self.refresh_button.setEnabled(False)
         self.repaint()
-        result = self._ctl.campus_status(check=True)
+        try:
+            result = self._ctl.campus_status(check=True)
+        except Exception as exc:  # pylint: disable=broad-except
+            # 动作层已分类网络/协议异常, 这里只兜未预期错误:
+            # 保证 GUI 一定有提示而非裸 traceback (2026-11-23 反馈)
+            traceback.print_exc()
+            self.refresh_button.setEnabled(True)
+            warn(self, "刷新失败", f"校验会话时出现未预期错误:\n{exc}")
+            return
         self.refresh_button.setEnabled(True)
         if result.ok:
             self._show_session(self._ctl.campus_status())

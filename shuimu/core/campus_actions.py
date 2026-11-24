@@ -10,7 +10,7 @@ import time
 from datetime import timedelta
 
 from shuimu.core.actions import ActionResult
-from shuimu.core.campus import CampusClient, perform_login
+from shuimu.core.campus import CampusClient, CampusError, perform_login
 from shuimu.core.campus_calendar import (
     CalendarClient,
     CalendarError,
@@ -80,6 +80,12 @@ class CampusActions:
             profile = client.check_session(session.get("username", ""))
         except TransportError as exc:
             return ActionResult(False, f"暂时无法校验(网络异常): {exc}",
+                                {"state": "network_error"})
+        except CampusError as exc:
+            # 协议层异常(如 XSRF 令牌拿不到/页面不可识别): 多为会话在
+            # 服务端已失效但本地无法确认, 与网络异常同款处理 — 保留会话
+            # 仅提示, 不冒泡成 GUI 裸 traceback (2026-11-23 用户实测反馈)
+            return ActionResult(False, f"暂时无法校验(校园服务异常): {exc}",
                                 {"state": "network_error"})
         if profile is None:
             return ActionResult(False, "会话已失效, 请重新登录",
