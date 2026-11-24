@@ -222,3 +222,51 @@ class TestCloudMount:
         assert result.detail["state"] == "network_error"
         assert all(row["action"] != "cloud_mount"
                    for row in controller.storage.list_operations())
+
+
+class TestCloudMountOne:
+    """右键单独挂载 (2026-11-24 todo#5): 只登记指定目录."""
+
+    TREE2 = {
+        "/": [dir_row("课程A资料"), dir_row("课程B资料")],
+    }
+
+    def _seed_two(self, controller, transport):
+        """两个匹配目录 + 两门同名课程."""
+        add_share_page(transport, title="双课库")
+        for path, rows in self.TREE2.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        id_a = controller.storage.add_course("课程A资料")
+        id_b = controller.storage.add_course("课程B资料")
+        return id_a, id_b
+
+    def test_mount_one_registers_only_that_dir(self, ctl_cloud):
+        """单挂载 /课程A资料: 只登记课程A, 课程B 不受影响."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        id_a, id_b = self._seed_two(controller, transport)
+        result = controller.cloud_mount_one(SHARE_URL, "/课程A资料/")
+        assert result.ok
+        assert "课程A资料 -> 课程A资料" in result.message
+        assert len(controller.storage.list_resources(id_a)) == 1
+        assert controller.storage.list_resources(id_b) == []
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_mount"]
+        assert json.loads(ops[0]["params"])["single"] == "/课程A资料/"
+
+    def test_mount_one_idempotent_and_unknown(self, ctl_cloud):
+        """重复单挂载转跳过提示; 未匹配路径失败且零登记."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        id_a, _id_b = self._seed_two(controller, transport)
+        first = controller.cloud_mount_one(SHARE_URL, "/课程A资料/")
+        assert first.ok and "已挂载 " in first.message
+        second = controller.cloud_mount_one(SHARE_URL, "/课程A资料/")
+        assert second.ok and "已挂载过" in second.message
+        assert len(controller.storage.list_resources(id_a)) == 1
+        unknown = controller.cloud_mount_one(SHARE_URL, "/不存在目录/")
+        assert not unknown.ok and "未匹配" in unknown.message
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_mount"]
+        assert len(ops) == 2  # 两次成功留痕, 失败不留

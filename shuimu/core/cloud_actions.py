@@ -8,7 +8,12 @@ controller 本体: 浏览只读不留痕, 挂载登记资源并留痕.
 from shuimu.core.actions import ActionResult
 from shuimu.core.campus_net import TransportError
 from shuimu.core.cloud import CloudClient, CloudError, parse_share_url
-from shuimu.core.cloud_sync import clamp_depth, mount_share, plan_share
+from shuimu.core.cloud_sync import (
+    clamp_depth,
+    mount_share,
+    plan_share,
+    register_mount,
+)
 
 
 class CloudActions:
@@ -86,3 +91,53 @@ class CloudActions:
                                    "depth": clamp_depth(max_depth)},
             detail=detail)
         return ActionResult(True, outcome.summary(), detail)
+
+    def cloud_mount_one(self, url: str, path: str,
+                        max_depth: int = 2) -> ActionResult:
+        """挂载分享库中的单个目录 (2026-11-24 todo#5 右键单独挂载).
+
+        重新浏览定位该 path 的匹配目录再登记(不信任界面缓存的匹配
+        结果, 与整库挂载同款零假设); path 未匹配到课程则失败.
+        幂等: 已挂载转跳过提示. 留痕与整库挂载同 action, params 记
+        single=path 以区分.
+        """
+        gate = self._cloud_gate()
+        if gate is not None:
+            return gate
+        try:
+            ref = parse_share_url(url)
+        except CloudError as exc:
+            return ActionResult(False, str(exc))
+        client = CloudClient(self._campus_transport_factory())
+        try:
+            planned = plan_share(self.storage, client, ref.root_url,
+                                 clamp_depth(max_depth))
+        except TransportError as exc:
+            return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
+                                {"state": "network_error"})
+        except CloudError as exc:
+            return ActionResult(False, str(exc), {"state": "cloud_error"})
+        plan = next((item for item in planned.mounts
+                     if item.path == path), None)
+        if plan is None:
+            return ActionResult(False,
+                                f"目录未匹配到本地课程: {path or '(根)'}")
+        rid, skipped = register_mount(self.storage, plan)
+        detail = {
+            "share": planned.share_title,
+            "token": planned.share.token,
+            "depth": clamp_depth(max_depth),
+            "mounted": [] if skipped else
+                [{"course": plan.course_name, "dir": plan.name,
+                  "url": plan.url, "resource_id": rid}],
+            "skipped": [[plan.course_name, plan.name]] if skipped else [],
+            "unmatched": list(planned.unmatched),
+        }
+        self.storage.log_operation(
+            "cloud_mount",
+            params={"url": planned.share.root_url,
+                    "depth": clamp_depth(max_depth), "single": path},
+            detail=detail)
+        message = f"已挂载过: {plan.name} -> {plan.course_name}" if skipped \
+            else f"已挂载 {plan.name} -> {plan.course_name}"
+        return ActionResult(True, message, detail)

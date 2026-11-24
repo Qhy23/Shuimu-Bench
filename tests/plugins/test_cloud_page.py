@@ -2,12 +2,15 @@
 
 from types import SimpleNamespace
 
+from PySide6.QtCore import Qt
+
 from shuimu.core.actions import ActionResult
 from shuimu.core.storage import Storage
 from shuimu.plugins.cloud.cloud_page import (
+    CloudPage,
     PAGE_DISABLED,
     PAGE_MAIN,
-    CloudPage,
+    _ROLE_PATH,
 )
 
 SHARE_URL = "https://cloud.tsinghua.edu.cn/d/0123456789abcdef0123/"
@@ -49,6 +52,7 @@ class FakeController:
         self.plugins = SimpleNamespace(get=lambda _pid: self.record)
         self.browse_calls = []
         self.mount_calls = []
+        self.mount_one_calls = []
         self.enabled_calls = []
 
     def cloud_browse(self, url, max_depth=2):
@@ -66,6 +70,11 @@ class FakeController:
         self.mount_calls.append((url, max_depth))
         return ActionResult(True, "资料库 «多课程资料库»: 新挂载 1,"
                                   " 已挂载 0, 未匹配 1", dict(MOUNT_DETAIL))
+
+    def cloud_mount_one(self, url, path, _max_depth=2):
+        """单挂载替身: 记录 path."""
+        self.mount_one_calls.append((url, path))
+        return ActionResult(True, f"已挂载 {path} -> 核仪器原理", {})
 
     def set_plugin_enabled(self, plugin_id, enabled, confirm=None):
         """启用替身(confirm 回调由真实 controller 内部触发, 替身不弹框)."""
@@ -178,3 +187,57 @@ class TestActions:
         page, _ctl, storage = make_page(qtbot, tmp_path)
         assert not page.mount_button.isEnabled()
         storage.close()
+
+
+class TestMountOne:
+    """行右键单独挂载 (2026-11-24 todo#5)."""
+
+    def _browse(self, page):
+        """走一遍浏览填充表格."""
+        page.url_edit.setText(SHARE_URL)
+        page._browse()
+
+    def test_rows_carry_path_role(self, qtbot, tmp_path):
+        """匹配行带目录路径(单挂载定位), 未匹配行不带."""
+        page, _ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        try:
+            items = {page.dir_tree.topLevelItem(i).text(0):
+                     page.dir_tree.topLevelItem(i)
+                     for i in range(page.dir_tree.topLevelItemCount())}
+            assert items["核仪器原理"].data(0, _ROLE_PATH) == \
+                "/专业核心课程/核仪器原理/"
+            assert items["其他"].data(0, _ROLE_PATH) is None
+        finally:
+            storage.close()
+
+    def test_mount_row_updates_state(self, qtbot, tmp_path):
+        """单挂载该行: 只调单挂载动作, 行状态变已挂载, 发资源变更信号."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        emitted = []
+        page.resources_changed.connect(lambda: emitted.append(True))
+        target = None
+        for i in range(page.dir_tree.topLevelItemCount()):
+            item = page.dir_tree.topLevelItem(i)
+            if item.data(0, _ROLE_PATH) is not None:
+                target = item
+                break
+        page._mount_row(target)
+        try:
+            assert ctl.mount_one_calls == \
+                [(SHARE_URL, "/专业核心课程/核仪器原理/")]
+            assert not ctl.mount_calls            # 未动整库挂载
+            assert target.text(2) == "已挂载"
+            assert emitted
+        finally:
+            storage.close()
+
+    def test_context_menu_policy_enabled(self, qtbot, tmp_path):
+        """目录表启用自定义右键菜单."""
+        page, _ctl, storage = make_page(qtbot, tmp_path)
+        try:
+            assert page.dir_tree.contextMenuPolicy() == \
+                Qt.ContextMenuPolicy.CustomContextMenu
+        finally:
+            storage.close()

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPushButton,
     QStackedWidget,
     QTreeWidget,
@@ -26,7 +27,7 @@ from shuimu.gui.dialogs import confirm_network_enable, warn
 
 PAGE_DISABLED, PAGE_MAIN = 0, 1
 
-_ROLE_URL = Qt.ItemDataRole.UserRole
+_ROLE_PATH = Qt.ItemDataRole.UserRole
 
 
 class CloudPage(QWidget):
@@ -99,6 +100,11 @@ class CloudPage(QWidget):
         self.dir_tree.setColumnWidth(0, 260)
         self.dir_tree.header().setSectionResizeMode(
             2, QHeaderView.ResizeMode.ResizeToContents)
+        # 行右键单独挂载(2026-11-24 todo#5): 整库挂载按钮之外的细粒度入口
+        self.dir_tree.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu)
+        self.dir_tree.customContextMenuRequested.connect(
+            self._row_context_menu)
         column.addWidget(self.dir_tree, 1)
         self.stack.addWidget(page)
 
@@ -168,6 +174,31 @@ class CloudPage(QWidget):
                 item.setText(2, "已挂载")
         self.resources_changed.emit()
 
+    def _row_context_menu(self, pos) -> None:
+        """目录行右键: 单独挂载该目录(未匹配行不给菜单)."""
+        item = self.dir_tree.itemAt(pos)
+        if item is None or item.data(0, _ROLE_PATH) is None:
+            return
+        menu = QMenu(self)
+        action = menu.addAction("挂载此目录")
+        action.setToolTip("只把该目录登记为其匹配课程的链接资源")
+        action.triggered.connect(lambda: self._mount_row(item))
+        menu.exec(self.dir_tree.viewport().mapToGlobal(pos))
+
+    def _mount_row(self, item) -> None:
+        """单条挂载: 只登记该行目录, 更新行状态(2026-11-24 todo#5)."""
+        if not self._browse_url:
+            return
+        self._set_busy(True, "正在挂载...")
+        result = self._ctl.cloud_mount_one(
+            self._browse_url, item.data(0, _ROLE_PATH))
+        self._set_busy(False)
+        self.status_message.emit(result.message)
+        self.hint_label.setText(result.message)
+        if result.ok:
+            item.setText(2, "已挂载")
+            self.resources_changed.emit()
+
     def _set_busy(self, busy: bool, text: str = "") -> None:
         """同步网络调用期间禁用按钮并提示(与学堂页同款取舍)."""
         self.browse_button.setEnabled(not busy)
@@ -181,16 +212,18 @@ class CloudPage(QWidget):
         """浏览结果填充: 目录 -> 匹配课程/未匹配."""
         title = detail.get("share") or "云盘资料库"
         self.share_label.setText(f"«{title}»")
-        mounts = {m["name"]: m["course_name"]
-                  for m in detail.get("mounts") or []}
+        mounts = list(detail.get("mounts") or [])
         unmatched = list(detail.get("unmatched") or [])
-        rows = ([(name, mounts[name], "待挂载") for name in mounts]
-                + [(name, "", "未匹配") for name in unmatched])
+        rows = ([(m["name"], m["course_name"], m["path"]) for m in mounts]
+                + [(name, "", None) for name in unmatched])
         rows.sort(key=lambda row: row[0])
         self.dir_tree.clear()
-        for name, course, state in rows:
-            item = QTreeWidgetItem([name, course, state])
+        for name, course, path in rows:
+            item = QTreeWidgetItem(
+                [name, course, "待挂载" if course else "未匹配"])
             if not course:
                 item.setForeground(1, Qt.GlobalColor.gray)
+            else:
+                item.setData(0, _ROLE_PATH, path)  # 右键单挂载定位用
             self.dir_tree.addTopLevelItem(item)
         self.mount_button.setEnabled(bool(mounts))

@@ -119,6 +119,22 @@ def plan_share(storage, client: CloudClient, url: str,
     return outcome
 
 
+def register_mount(storage, plan: CloudMountPlan) -> tuple:
+    """把单个匹配目录登记为课程链接资源(引用式).
+
+    返回 (resource_id 或 None, 是否重复跳过); 同一链接在同一课程下
+    重复挂载因 UNIQUE(course_id, path_or_url) 冲突转跳过, 幂等.
+    单条挂载与整库挂载共用此原语 (2026-11-24 todo#5).
+    """
+    try:
+        rid = storage.add_resource(
+            plan.course_id, "link", plan.url,
+            display_name=plan.name)
+        return rid, False
+    except sqlite3.IntegrityError:
+        return None, True
+
+
 def mount_share(storage, client: CloudClient, url: str,
                 max_depth: int = 2) -> CloudMountOutcome:
     """挂载分享库: 浏览 + 把匹配目录登记为课程的链接资源(引用式).
@@ -131,11 +147,8 @@ def mount_share(storage, client: CloudClient, url: str,
         share=planned.share, share_title=planned.share_title,
         unmatched=list(planned.unmatched))
     for plan in planned.mounts:
-        try:
-            rid = storage.add_resource(
-                plan.course_id, "link", plan.url,
-                display_name=plan.name)
-        except sqlite3.IntegrityError:
+        rid, skipped = register_mount(storage, plan)
+        if skipped:
             outcome.skipped.append((plan.course_name, plan.name))
             continue
         outcome.mounted.append(

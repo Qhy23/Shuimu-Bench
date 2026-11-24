@@ -21,6 +21,7 @@ python cli.py plugin-enable cloud --yes
 ```bash
 python cli.py cloud-browse "https://cloud.tsinghua.edu.cn/d/<分享id>/"   # 只读预览: 目录 -> 课程匹配
 python cli.py cloud-mount  "https://cloud.tsinghua.edu.cn/d/<分享id>/"   # 挂载: 匹配目录登记为课程链接资源
+python cli.py cloud-mount  "https://cloud.tsinghua.edu.cn/d/<分享id>/" --only /课程目录名/   # 只挂载该目录
 # 可选: --depth N 目录匹配递归层数(1-3, 默认 2; 多课程资料库的课程目录一般在第 2 层)
 ```
 
@@ -28,9 +29,10 @@ python cli.py cloud-mount  "https://cloud.tsinghua.edu.cn/d/<分享id>/"   # 挂
 - 匹配到的目录登记为 `link` 资源, 显示名即目录名, 出现在左栏课程空间; 双击经系统浏览器打开云盘目录
 - 未匹配到课程的目录不动; 想挂载就先建同名课程再挂一次
 - 重复挂载幂等: 同一链接在同一课程下已登记过时自动跳过
+- **单独挂载**: `--only <目录路径>` 只挂载一个目录(路径取 `cloud-browse` 输出第一列); 不加则挂载全部匹配目录
 - 通用插件入口同样可用: `plugin-run cloud --set action=mount --set url=<分享链接>`
 
-**GUI**: 中栏"云盘"页签, 粘贴链接 -> "浏览"预览匹配表(目录/匹配课程/状态) -> "挂载到课程"一键登记; 页签按需切换两态(未启用引导/主视图).
+**GUI**: 中栏"云盘"页签, 粘贴链接 -> "浏览"预览匹配表(目录/匹配课程/状态) -> "挂载到课程"一键登记全部匹配目录, 或**行右键"挂载此目录"**单独登记某一目录(未匹配行无此菜单); 页签按需切换两态(未启用引导/主视图).
 
 ## 数据与隐私
 

@@ -26,6 +26,9 @@ def build_cloud_subcommands(sub) -> None:
     p_mount.add_argument("url", help="分享链接(.../d/<分享id>/)")
     p_mount.add_argument("--depth", type=int, default=2,
                          help="目录匹配递归层数(1-3, 默认 2)")
+    p_mount.add_argument("--only", metavar="PATH",
+                          help="只挂载该子目录(路径见 cloud-browse 输出"
+                               "第一列; 缺省挂载全部匹配目录)")
 
 
 def run_cloud_command(ctl: Controller, args) -> int:
@@ -36,6 +39,8 @@ def run_cloud_command(ctl: Controller, args) -> int:
         if result.ok:
             _print_plans(result)
         return code
+    if args.only:
+        return _emit(ctl.cloud_mount_one(args.url, args.only, args.depth))
     result = ctl.cloud_mount(args.url, args.depth)
     return _emit(result)
 
