@@ -7,8 +7,15 @@ controller 本体: 浏览只读不留痕, 挂载登记资源并留痕.
 
 from shuimu.core.actions import ActionResult
 from shuimu.core.campus_net import TransportError
-from shuimu.core.cloud import CloudClient, CloudError, parse_share_url
+from shuimu.core.cloud import (
+    CloudClient,
+    CloudError,
+    parse_share_url,
+    subdir_url,
+)
 from shuimu.core.cloud_sync import (
+    DEFAULT_DEPTH,
+    CloudMountPlan,
     clamp_depth,
     download_share_dir,
     mount_share,
@@ -31,8 +38,13 @@ class CloudActions:
             return ActionResult(False, "云盘插件未启用(需网络授权)")
         return None
 
-    def cloud_browse(self, url: str, max_depth: int = 2) -> ActionResult:
-        """浏览分享库: 列目录并按课程名匹配(只读, 不留痕)."""
+    def cloud_browse(self, url: str, max_depth: int = DEFAULT_DEPTH,
+                     on_progress=None) -> ActionResult:
+        """浏览分享库: 列目录并按课程名匹配(只读, 不留痕).
+
+        遍历 "未命中才下降" (见 cloud_sync.collect_candidates),
+        on_progress(已扫描目录数) 逐层回调(GUI 进度提示用).
+        """
         gate = self._cloud_gate()
         if gate is not None:
             return gate
@@ -43,7 +55,8 @@ class CloudActions:
         client = CloudClient(self._campus_transport_factory())
         try:
             outcome = plan_share(self.storage, client, ref.root_url,
-                                 clamp_depth(max_depth))
+                                 clamp_depth(max_depth),
+                                 on_progress=on_progress)
         except TransportError as exc:
             return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
                                 {"state": "network_error"})
@@ -60,7 +73,8 @@ class CloudActions:
         }
         return ActionResult(True, outcome.summary(), detail)
 
-    def cloud_mount(self, url: str, max_depth: int = 2) -> ActionResult:
+    def cloud_mount(self, url: str, max_depth: int = DEFAULT_DEPTH,
+                    on_progress=None) -> ActionResult:
         """挂载分享库: 匹配目录登记为课程链接资源, 留痕."""
         gate = self._cloud_gate()
         if gate is not None:
@@ -72,7 +86,8 @@ class CloudActions:
         client = CloudClient(self._campus_transport_factory())
         try:
             outcome = mount_share(self.storage, client, ref.root_url,
-                                  clamp_depth(max_depth))
+                                  clamp_depth(max_depth),
+                                  on_progress=on_progress)
         except TransportError as exc:
             return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
                                 {"state": "network_error"})
@@ -93,14 +108,16 @@ class CloudActions:
             detail=detail)
         return ActionResult(True, outcome.summary(), detail)
 
-    def cloud_mount_one(self, url: str, path: str,
-                        max_depth: int = 2) -> ActionResult:
+    def cloud_mount_one(self, url: str, path: str, course_id=None,
+                        max_depth: int = DEFAULT_DEPTH) -> ActionResult:
         """挂载分享库中的单个目录 (2026-11-24 todo#5 右键单独挂载).
 
-        重新浏览定位该 path 的匹配目录再登记(不信任界面缓存的匹配
-        结果, 与整库挂载同款零假设); path 未匹配到课程则失败.
+        course_id 缺省: 重新浏览定位该 path 的匹配目录再登记(不信任
+        界面缓存的匹配结果, 与整库挂载同款零假设), 未匹配到课程则失败.
+        显式给定 (2026-11-27): 手动挂载 -- 目录改为挂到指定课程
+        (未匹配目录也可挂, 须为本次浏览所见), 课程须存在.
         幂等: 已挂载转跳过提示. 留痕与整库挂载同 action, params 记
-        single=path 以区分.
+        single=path 以区分, 手动挂载加 course_id.
         """
         gate = self._cloud_gate()
         if gate is not None:
@@ -120,6 +137,20 @@ class CloudActions:
             return ActionResult(False, str(exc), {"state": "cloud_error"})
         plan = next((item for item in planned.mounts
                      if item.path == path), None)
+        if course_id is not None:
+            courses = {row["id"]: row["name"]
+                       for row in self.storage.list_courses()}
+            if course_id not in courses:
+                return ActionResult(False, f"课程不存在: {course_id}")
+            if plan is None and path not in planned.unmatched:
+                return ActionResult(
+                    False, f"浏览结果中没有该目录: {path or '(根)'}")
+            plan = CloudMountPlan(
+                path=path,
+                name=(path or "").rstrip("/").rsplit("/", 1)[-1]
+                or planned.share_title or "分享根目录",
+                url=subdir_url(planned.share.token, path),
+                course_id=course_id, course_name=courses[course_id])
         if plan is None:
             return ActionResult(False,
                                 f"目录未匹配到本地课程: {path or '(根)'}")
@@ -134,11 +165,12 @@ class CloudActions:
             "skipped": [[plan.course_name, plan.name]] if skipped else [],
             "unmatched": list(planned.unmatched),
         }
-        self.storage.log_operation(
-            "cloud_mount",
-            params={"url": planned.share.root_url,
-                    "depth": clamp_depth(max_depth), "single": path},
-            detail=detail)
+        params = {"url": planned.share.root_url,
+                  "depth": clamp_depth(max_depth), "single": path}
+        if course_id is not None:
+            params["course_id"] = course_id
+        self.storage.log_operation("cloud_mount", params=params,
+                                   detail=detail)
         message = f"已挂载过: {plan.name} -> {plan.course_name}" if skipped \
             else f"已挂载 {plan.name} -> {plan.course_name}"
         return ActionResult(True, message, detail)

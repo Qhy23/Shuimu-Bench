@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QFileDialog,
+    QInputDialog,
     QLineEdit,
     QMenu,
     QPushButton,
@@ -93,8 +94,8 @@ class CloudPage(QWidget):
         self.share_label = QLabel("")
         self.share_label.setStyleSheet(f"color: {theme.tokens().fg_dim};")
         column.addWidget(self.share_label)
-        self.hint_label = QLabel("浏览后, 与子课程同名的目录会自动匹配;"
-                                 " 点击\"挂载到课程\"登记为链接资源.")
+        self.hint_label = QLabel("浏览后, 与课程同名的目录会自动匹配;"
+                                 " 未匹配目录右键可手动挂载到指定课程.")
         self.hint_label.setWordWrap(True)
         column.addWidget(self.hint_label)
 
@@ -143,7 +144,12 @@ class CloudPage(QWidget):
             self.hint_label.setText("请先粘贴分享链接.")
             return
         self._set_busy(True, "正在浏览分享库...")
-        result = self._ctl.cloud_browse(url)
+
+        def _progress(count):
+            """遍历进度提示(同步调用期间刷 UI)."""
+            self.share_label.setText(f"正在浏览... 已扫描 {count} 个目录")
+            QApplication.processEvents()
+        result = self._ctl.cloud_browse(url, on_progress=_progress)
         self._set_busy(False)
         self.status_message.emit(result.message)
         if not result.ok:
@@ -178,18 +184,50 @@ class CloudPage(QWidget):
         self.resources_changed.emit()
 
     def _row_context_menu(self, pos) -> None:
-        """目录行右键: 单独挂载该目录(未匹配行不给菜单)."""
+        """目录行右键: 匹配行可单挂载/下载, 未匹配行可手动挂载到课程."""
         item = self.dir_tree.itemAt(pos)
         if item is None or item.data(0, _ROLE_PATH) is None:
             return
         menu = QMenu(self)
-        action = menu.addAction("挂载此目录")
-        action.setToolTip("只把该目录登记为其匹配课程的链接资源")
-        action.triggered.connect(lambda: self._mount_row(item))
-        download = menu.addAction("下载此目录...")
-        download.setToolTip("按目录结构下载到本地(默认该课程的真实文件目录)")
-        download.triggered.connect(lambda: self._download_row(item))
+        if item.data(0, _ROLE_COURSE) is not None:
+            action = menu.addAction("挂载此目录")
+            action.setToolTip("只把该目录登记为其匹配课程的链接资源")
+            action.triggered.connect(lambda: self._mount_row(item))
+            download = menu.addAction("下载此目录...")
+            download.setToolTip(
+                "按目录结构下载到本地(默认该课程的真实文件目录)")
+            download.triggered.connect(lambda: self._download_row(item))
+        else:
+            manual = menu.addAction("挂载到课程...")
+            manual.setToolTip("把该目录登记为指定课程的链接资源")
+            manual.triggered.connect(lambda: self._mount_row_manual(item))
         menu.exec(self.dir_tree.viewport().mapToGlobal(pos))
+
+    def _mount_row_manual(self, item) -> None:
+        """手动挂载未匹配目录: 选课程后登记 (2026-11-27)."""
+        if not self._browse_url:
+            return
+        courses = list(self._ctl.storage.list_courses())
+        if not courses:
+            self.hint_label.setText("没有本地课程, 请先在左栏新建课程.")
+            return
+        names = [row["name"] for row in courses]
+        name, ok = QInputDialog.getItem(
+            self, "挂载到课程", "该目录登记到:", names, 0, False)
+        if not ok:
+            return
+        course_id = next(row["id"] for row in courses
+                         if row["name"] == name)
+        self._set_busy(True, "正在挂载...")
+        result = self._ctl.cloud_mount_one(
+            self._browse_url, item.data(0, _ROLE_PATH), course_id=course_id)
+        self._set_busy(False)
+        self.status_message.emit(result.message)
+        self.hint_label.setText(result.message)
+        if result.ok:
+            item.setText(1, name)
+            item.setText(2, "已挂载")
+            self.resources_changed.emit()
 
     def _mount_row(self, item) -> None:
         """单条挂载: 只登记该行目录, 更新行状态(2026-11-24 todo#5)."""
@@ -245,24 +283,25 @@ class CloudPage(QWidget):
             QApplication.processEvents()
 
     def _fill_plans(self, detail: dict) -> None:
-        """浏览结果填充: 目录 -> 匹配课程/未匹配."""
+        """浏览结果填充: 目录 -> 匹配课程/未匹配(未匹配带层级路径)."""
         title = detail.get("share") or "云盘资料库"
         self.share_label.setText(f"«{title}»")
         mounts = list(detail.get("mounts") or [])
         unmatched = list(detail.get("unmatched") or [])
-        rows = ([(m, "待挂载") for m in mounts]
-                + [({"name": name, "course_name": ""}, "未匹配")
-                   for name in unmatched])
-        rows.sort(key=lambda row: row[0]["name"])
+        rows = ([(m, m["name"], "待挂载", m["path"]) for m in mounts]
+                + [(None, path.strip("/"), "未匹配", path)
+                   for path in unmatched])
+        rows.sort(key=lambda row: row[1])
         self.dir_tree.clear()
-        for mount, state in rows:
-            item = QTreeWidgetItem(
-                [mount["name"], mount["course_name"], state])
-            if not mount["course_name"]:
-                item.setForeground(1, Qt.GlobalColor.gray)
-            else:
-                # 右键单挂载/下载定位: path 目录路径, course_id 取默认落点
-                item.setData(0, _ROLE_PATH, mount["path"])
+        for mount, label, state, path in rows:
+            course_name = mount["course_name"] if mount else ""
+            item = QTreeWidgetItem([label, course_name, state])
+            # 行定位: path 目录路径(手动挂载/单挂载/下载共用)
+            item.setData(0, _ROLE_PATH, path)
+            if mount is not None:
+                # 匹配行: course_id 取下载默认落点
                 item.setData(0, _ROLE_COURSE, mount.get("course_id"))
+            else:
+                item.setForeground(1, Qt.GlobalColor.gray)
             self.dir_tree.addTopLevelItem(item)
         self.mount_button.setEnabled(bool(mounts))

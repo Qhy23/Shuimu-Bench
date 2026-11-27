@@ -19,9 +19,10 @@ from shuimu.core.cloud import (
     subdir_url,
 )
 
-# 匹配搜索深度边界(防失控遍历)
+# 遍历深度边界(防失控遍历): 根的直接子目录为第 1 层
 MIN_DEPTH = 1
 MAX_DEPTH = 3
+DEFAULT_DEPTH = 3
 
 
 @dataclass
@@ -74,48 +75,81 @@ class CloudMountOutcome:
 
 
 def clamp_depth(max_depth) -> int:
-    """深度收敛到 [MIN_DEPTH, MAX_DEPTH]; 非整数按默认 2."""
+    """深度收敛到 [MIN_DEPTH, MAX_DEPTH]; 非整数按默认 3."""
     try:
         value = int(max_depth)
     except (TypeError, ValueError):
-        return 2
+        return DEFAULT_DEPTH
     return max(MIN_DEPTH, min(MAX_DEPTH, value))
 
 
-# 匹配规则序: 课名全等 > 课名前缀互含 > 课名互含; 目录名只做 strip,
-# 不强制建课(由用户在课程空间自行维护).
-_MATCH_RULES = (
-    lambda name, local: name == local,
-    lambda name, local: name.startswith(local) or local.startswith(name),
-    lambda name, local: name in local or local in name,
-)
-
-
 def match_course(dir_name: str, local: dict):
-    """云盘目录名 -> 本地课程 id; 不匹配返回 None."""
+    """云盘目录名 -> 本地课程 id (仅全等匹配); 不匹配返回 None.
+
+    2026-11-27 收紧: 原三级规则(全等 > 前缀互含 > 互含)在多层遍历下
+    会把课程内部的子文件夹错误挂载(真实分享库实测出现过 阶段测试 ->
+    测试, A -> 大学物理A(1)); 自动匹配只认全等, 名字不一致的目录经
+    cloud_mount_one 显式指定课程的手动挂载兜底.
+    """
     name = (dir_name or "").strip()
-    for rule in _MATCH_RULES:
-        for cid, value in local.items():
-            local_name = (value or "").strip()
-            if name and local_name and rule(name, local_name):
-                return cid
+    if not name:
+        return None
+    for cid, value in local.items():
+        if name == (value or "").strip():
+            return cid
     return None
 
 
+def collect_candidates(client: CloudClient, token: str, root: str,
+                       max_depth: int, local: dict,
+                       on_progress=None) -> tuple:
+    """按 "未命中才下降" 逐层收集候选目录 (2026-11-27).
+
+    目录名与本地课程全等 -> 收为挂载候选且不再下降(其子目录是课程
+    内部结构, 不进候选); 未命中 -> 收入未匹配清单(完整路径)并继续
+    下降, 至 max_depth 层为止. 目录总数超 MAX_WALK_DIRS 抛 CloudError.
+
+    返回 (matched, unmatched): matched 为 [(CloudDirent, course_id)],
+    unmatched 为 [str 目录路径]. on_progress(已收集目录数) 每列完一个
+    目录回调一次(GUI 进度提示用).
+    """
+    matched = []
+    unmatched = []
+    seen = 0
+    queue = [(normalize_dir_path(root), 1)]
+    while queue:
+        current, depth = queue.pop(0)
+        for item in client.dirents(token, current):
+            if not item.is_dir:
+                continue
+            seen += 1
+            if seen > MAX_WALK_DIRS:
+                raise CloudError("分享库目录过多, 请提高目录层级后再试")
+            course_id = match_course(item.name, local)
+            if course_id is not None:
+                matched.append((item, course_id))
+                continue
+            unmatched.append(item.path)
+            if depth < max_depth:
+                queue.append((item.path, depth + 1))
+        if on_progress is not None and seen:
+            on_progress(seen)
+    return matched, unmatched
+
+
 def plan_share(storage, client: CloudClient, url: str,
-               max_depth: int = 2) -> CloudPlanOutcome:
+               max_depth: int = DEFAULT_DEPTH,
+               on_progress=None) -> CloudPlanOutcome:
     """浏览分享库: 解析链接 -> 收集目录 -> 匹配课程(零登记)."""
     ref = parse_share_url(url)
     depth = clamp_depth(max_depth)
     title = client.share_title(ref.token)
-    dirs = client.walk_dirs(ref.token, ref.path, depth)
     local = {row["id"]: row["name"] for row in storage.list_courses()}
-    outcome = CloudPlanOutcome(share=ref, share_title=title)
-    for item in dirs:
-        course_id = match_course(item.name, local)
-        if course_id is None:
-            outcome.unmatched.append(item.name)
-            continue
+    matched, unmatched = collect_candidates(
+        client, ref.token, ref.path, depth, local, on_progress)
+    outcome = CloudPlanOutcome(share=ref, share_title=title,
+                               unmatched=unmatched)
+    for item, course_id in matched:
         outcome.mounts.append(CloudMountPlan(
             path=item.path, name=item.name,
             url=subdir_url(ref.token, item.path),
@@ -140,13 +174,14 @@ def register_mount(storage, plan: CloudMountPlan) -> tuple:
 
 
 def mount_share(storage, client: CloudClient, url: str,
-                max_depth: int = 2) -> CloudMountOutcome:
+                max_depth: int = DEFAULT_DEPTH,
+                on_progress=None) -> CloudMountOutcome:
     """挂载分享库: 浏览 + 把匹配目录登记为课程的链接资源(引用式).
 
     同一链接在同一课程下重复挂载因 UNIQUE(course_id, path_or_url)
     冲突转为 skipped, 动作幂等.
     """
-    planned = plan_share(storage, client, url, max_depth)
+    planned = plan_share(storage, client, url, max_depth, on_progress)
     outcome = CloudMountOutcome(
         share=planned.share, share_title=planned.share_title,
         unmatched=list(planned.unmatched))

@@ -17,15 +17,15 @@ def build_cloud_subcommands(sub) -> None:
         "cloud-browse",
         help="浏览云盘分享链接: 列目录并预览课程匹配(只读, 不登记)")
     p_browse.add_argument("url", help="分享链接(.../d/<分享id>/)")
-    p_browse.add_argument("--depth", type=int, default=2,
-                          help="目录匹配递归层数(1-3, 默认 2)")
+    p_browse.add_argument("--depth", type=int, default=3,
+                          help="目录遍历深度(1-3, 默认 3)")
 
     p_mount = sub.add_parser(
         "cloud-mount",
         help="挂载云盘分享库: 匹配目录登记为课程链接资源")
     p_mount.add_argument("url", help="分享链接(.../d/<分享id>/)")
-    p_mount.add_argument("--depth", type=int, default=2,
-                         help="目录匹配递归层数(1-3, 默认 2)")
+    p_mount.add_argument("--depth", type=int, default=3,
+                         help="目录遍历深度(1-3, 默认 3)")
     p_dl = sub.add_parser(
         "cloud-download",
         help="按结构下载分享库的一个目录到本地(默认课程真实文件目录)")
@@ -38,6 +38,9 @@ def build_cloud_subcommands(sub) -> None:
     p_mount.add_argument("--only", metavar="PATH",
                           help="只挂载该子目录(路径见 cloud-browse 输出"
                                "第一列; 缺省挂载全部匹配目录)")
+    p_mount.add_argument("--course", type=int, metavar="ID", default=None,
+                         help="手动挂载: 指定目标课程 id(与 --only 搭配,"
+                              " 未匹配目录也可挂)")
 
 
 def run_cloud_command(ctl: Controller, args) -> int:
@@ -51,8 +54,13 @@ def run_cloud_command(ctl: Controller, args) -> int:
     if args.command == "cloud-download":
         return _emit(ctl.cloud_download(args.url, args.path,
                                         out_dir=args.out_dir))
+    if args.course is not None and not args.only:
+        print("--course 需与 --only 搭配使用", file=sys.stderr)
+        return 2
     if args.only:
-        return _emit(ctl.cloud_mount_one(args.url, args.only, args.depth))
+        return _emit(ctl.cloud_mount_one(args.url, args.only,
+                                         course_id=args.course,
+                                         max_depth=args.depth))
     result = ctl.cloud_mount(args.url, args.depth)
     return _emit(result)
 

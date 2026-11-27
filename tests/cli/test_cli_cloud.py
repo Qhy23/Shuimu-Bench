@@ -1,6 +1,8 @@
 """CLI 云盘子命令测试: cloud-download 按结构下载 (2026-11-24 todo#6)."""
 
 
+import re
+
 import pytest
 
 from shuimu.cli import main
@@ -94,3 +96,39 @@ class TestCloudDownloadCommand:
             f"https://cloud.tsinghua.edu.cn/d/{TOKEN}/",
             "--path", "/不存在/")
         assert code == 2 and "未匹配" in err
+
+
+class TestCloudMountManual:
+    """cloud-mount --only --course: 手动挂载未匹配目录 (2026-11-27)."""
+
+    def _seed_group(self, transport):
+        """三层树: 课组目录未匹配, 内部课程与本地课同名."""
+        add_share_page(transport, title="三层库")
+        add_dirents(transport, [dir_row("专业课")])
+        add_dirents(transport, [dir_row("课组一", parent="/专业课/")],
+                    path="/专业课/")
+        add_dirents(transport, [dir_row("核电子学", parent="/专业课/课组一/")],
+                    path="/专业课/课组一/")
+
+    def test_manual_mount_group_dir(self, capsys, db, cloud_cli):
+        """未匹配的课组目录手动挂到指定课程."""
+        self._seed_group(cloud_cli)
+        _run(capsys, db, "plugin-enable", "cloud", "--yes")
+        _code, out, _err = _run(capsys, db, "add-course", "核电子学")
+        course_id = re.search(r"#(\d+)", out).group(1)
+        code, out, err = _run(
+            capsys, db, "cloud-mount",
+            f"https://cloud.tsinghua.edu.cn/d/{TOKEN}/",
+            "--only", "/专业课/课组一/", "--course", course_id)
+        assert code == 0, err
+        assert "课组一 -> 核电子学" in out
+
+    def test_course_without_only_rejected(self, capsys, db, cloud_cli):
+        """--course 不与 --only 搭配: 退出 2."""
+        self._seed_group(cloud_cli)
+        _run(capsys, db, "plugin-enable", "cloud", "--yes")
+        code, _out, err = _run(
+            capsys, db, "cloud-mount",
+            f"https://cloud.tsinghua.edu.cn/d/{TOKEN}/",
+            "--course", "1")
+        assert code == 2 and "--only" in err

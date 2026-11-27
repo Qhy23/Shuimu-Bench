@@ -19,7 +19,9 @@ from tests.core.test_cloud import (
 
 TREE = {
     "/": [dir_row("专业核心课程")],
-    "/专业核心课程/": [dir_row("核仪器原理"), dir_row("无关目录")],
+    "/专业核心课程/": [dir_row("核仪器原理", parent="/专业核心课程/"),
+                  dir_row("无关目录", parent="/专业核心课程/")],
+    "/专业核心课程/无关目录/": [],
 }
 
 
@@ -127,7 +129,8 @@ class TestCloudBrowse:
         assert detail["share"] == "多课程资料库"
         assert detail["token"] == SHARE_URL.rstrip("/").rsplit("/", 1)[-1]
         assert [m["name"] for m in detail["mounts"]] == ["核仪器原理"]
-        assert detail["unmatched"] == ["专业核心课程", "无关目录"]
+        assert detail["unmatched"] == \
+            ["/专业核心课程/", "/专业核心课程/无关目录/"]
         assert all(row["action"] != "cloud_mount"
                    for row in controller.storage.list_operations())
 
@@ -273,6 +276,79 @@ class TestCloudMountOne:
         ops = [row for row in controller.storage.list_operations()
                if row["action"] == "cloud_mount"]
         assert len(ops) == 2  # 两次成功留痕, 失败不留
+
+
+class TestCloudMountOneManual:
+    """手动挂载未匹配目录 (2026-11-27): 显式指定课程."""
+
+    TREE3 = {
+        "/": [dir_row("专业课")],
+        "/专业课/": [dir_row("课组一", parent="/专业课/")],
+        "/专业课/课组一/": [dir_row("核电子学", parent="/专业课/课组一/")],
+    }
+
+    def _seed(self, controller, transport):
+        """三层树 + 一门在课组内的课程, 返回课程 id."""
+        add_share_page(transport, title="三层库")
+        for path, rows in self.TREE3.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        return controller.storage.add_course("核电子学")
+
+    def test_manual_mount_unmatched_dir(self, ctl_cloud):
+        """课组目录手动挂到指定课程: 登记显示名为目录名, 留痕含 course_id."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        course_id = self._seed(controller, transport)
+        result = controller.cloud_mount_one(
+            SHARE_URL, "/专业课/课组一/", course_id=course_id)
+        assert result.ok
+        assert "课组一 -> 核电子学" in result.message
+        resources = controller.storage.list_resources(course_id)
+        assert len(resources) == 1
+        assert resources[0]["display_name"] == "课组一"
+        assert resources[0]["kind"] == "link"
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_mount"]
+        assert len(ops) == 1
+        params = json.loads(ops[0]["params"])
+        assert params["single"] == "/专业课/课组一/"
+        assert params["course_id"] == course_id
+
+    def test_manual_mount_matched_dir_redirect(self, ctl_cloud):
+        """匹配目录也可改挂到指定课程(以显式课程为准)."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        course_id = self._seed(controller, transport)
+        other = controller.storage.add_course("别的课")
+        result = controller.cloud_mount_one(
+            SHARE_URL, "/专业课/课组一/核电子学/", course_id=other)
+        assert result.ok
+        assert "核电子学 -> 别的课" in result.message
+        assert len(controller.storage.list_resources(other)) == 1
+        assert controller.storage.list_resources(course_id) == []
+
+    def test_manual_mount_unknown_course(self, ctl_cloud):
+        """课程不存在: 失败且零登记."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        self._seed(controller, transport)
+        result = controller.cloud_mount_one(
+            SHARE_URL, "/专业课/课组一/", course_id=999)
+        assert not result.ok and "课程不存在" in result.message
+        assert all(row["action"] != "cloud_mount"
+                   for row in controller.storage.list_operations())
+
+    def test_manual_mount_unknown_path(self, ctl_cloud):
+        """浏览结果中没有的目录: 失败且零登记."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        course_id = self._seed(controller, transport)
+        result = controller.cloud_mount_one(
+            SHARE_URL, "/不存在的目录/", course_id=course_id)
+        assert not result.ok and "没有该目录" in result.message
+        assert all(row["action"] != "cloud_mount"
+                   for row in controller.storage.list_operations())
 
 
 def _file_row(name, parent):

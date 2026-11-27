@@ -6,7 +6,9 @@ import pytest
 from shuimu.core.campus_net import MemoryTransport
 from shuimu.core.cloud import CloudClient, CloudError, subdir_url
 from shuimu.core.cloud import CloudDirent
+from shuimu.core import cloud_sync
 from shuimu.core.cloud_sync import (
+    collect_candidates,
     download_share_dir,
     clamp_depth,
     match_course,
@@ -22,12 +24,13 @@ from tests.core.test_cloud import (
     dir_row,
 )
 
-# 两级资料库: 根 -> 类别 -> 课程
+# 两级资料库: 根 -> 类别 -> 课程 (杂项为未匹配叶子, 其下无子目录)
 TREE = {
     "/": [dir_row("专业核心课程"), dir_row("其他")],
     "/专业核心课程/": [dir_row("核仪器原理", parent="/专业核心课程/"),
                  dir_row("决策方法论", parent="/专业核心课程/")],
     "/其他/": [dir_row("杂项", parent="/其他/")],
+    "/其他/杂项/": [],
 }
 
 
@@ -39,7 +42,7 @@ def seed_tree(transport):
 
 
 def seed_local(storage):
-    """预置本地课程: 一门与目录同名, 一门前缀相关."""
+    """预置本地课程: 两门与目录同名."""
     exact = storage.add_course("核仪器原理")
     prefix = storage.add_course("决策方法论")
     return exact, prefix
@@ -49,46 +52,144 @@ class TestClampDepth:
     """深度收敛."""
 
     def test_default_and_bounds(self):
-        """默认 2, 边界 1..3."""
-        assert clamp_depth(None) == 2
-        assert clamp_depth("bad") == 2
+        """默认 3, 边界 1..3."""
+        assert clamp_depth(None) == 3
+        assert clamp_depth("bad") == 3
         assert clamp_depth(0) == 1
         assert clamp_depth(99) == 3
         assert clamp_depth(1) == 1
 
 
 class TestMatchCourse:
-    """目录名 -> 课程三级匹配."""
+    """目录名 -> 课程全等匹配 (2026-11-27 收紧)."""
 
-    LOCAL = {1: "核仪器原理", 2: "决策方法论", 3: "外语"}
+    LOCAL = {1: "核仪器原理", 2: "决策方法论"}
 
     def test_exact(self):
-        """全等优先."""
+        """全等命中."""
         assert match_course("核仪器原理", self.LOCAL) == 1
 
-    def test_prefix_either_way(self):
-        """前缀互含: 目录带后缀/课程带后缀."""
-        assert match_course("核仪器原理(2026)", self.LOCAL) == 1
-        assert match_course("决策方法", self.LOCAL) == 2
+    def test_exact_after_strip(self):
+        """两侧空白剥离后全等."""
+        assert match_course(" 决策方法论 ", {5: "决策方法论\n"}) == 5
 
-    def test_containment(self):
-        """互含兜底."""
-        assert match_course("大学外语", self.LOCAL) == 3
+    def test_prefix_no_longer_matches(self):
+        """前缀形态不再自动匹配(走手动挂载)."""
+        assert match_course("核仪器原理(2026)", self.LOCAL) is None
+        assert match_course("决策方法", self.LOCAL) is None
 
-    def test_no_match(self):
-        """不匹配返回 None."""
-        assert match_course("完全不相关", self.LOCAL) is None
+    def test_containment_no_longer_matches(self):
+        """子串形态不再自动匹配(实测曾把 阶段测试 挂给 测试)."""
+        assert match_course("阶段测试", {7: "测试"}) is None
+        assert match_course("A", {8: "大学物理A(1)"}) is None
 
     def test_empty_name(self):
         """空目录名不匹配."""
         assert match_course("  ", self.LOCAL) is None
 
 
+class TestCollectCandidates:
+    """未命中才下降的候选收集 (2026-11-27)."""
+
+    LOCAL = {1: "核电子学", 2: "线性代数"}
+
+    def _client(self, transport):
+        return CloudClient(transport)
+
+    def test_three_layer_group(self):
+        """分类/课组/课程三层: 课组未命中会下降, 课程被全等命中."""
+        tree = {
+            "/": [dir_row("数学课"), dir_row("专业课")],
+            "/数学课/": [dir_row("线性代数", parent="/数学课/")],
+            "/专业课/": [dir_row("课组一", parent="/专业课/")],
+            "/专业课/课组一/": [dir_row("核电子学",
+                                    parent="/专业课/课组一/")],
+        }
+        transport = MemoryTransport()
+        add_share_page(transport)
+        for path, rows in tree.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        matched, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/", 3, self.LOCAL)
+        assert {item.name for item, _cid in matched} == \
+            {"线性代数", "核电子学"}
+        assert unmatched == ["/数学课/", "/专业课/", "/专业课/课组一/"]
+
+    def test_matched_dir_not_descended(self):
+        """全等命中的目录不再下降(不注册其子目录路由, 请求即失败)."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        add_dirents(transport, [dir_row("核电子学")])
+        matched, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/", 3, self.LOCAL)
+        assert [item.name for item, _cid in matched] == ["核电子学"]
+        assert not unmatched
+
+    def test_subfolder_names_not_matched(self):
+        """未命中目录内部的子文件夹不再因模糊规则误匹配(真实回归)."""
+        tree = {
+            "/": [dir_row("射线源导论")],
+            "/射线源导论/": [dir_row("阶段测试", parent="/射线源导论/"),
+                        dir_row("A", parent="/射线源导论/")],
+            "/射线源导论/阶段测试/": [],
+            "/射线源导论/A/": [],
+        }
+        local = {1: "测试", 2: "大学物理A(1)"}
+        transport = MemoryTransport()
+        add_share_page(transport)
+        for path, rows in tree.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        matched, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/", 3, local)
+        assert not matched
+        assert "/射线源导论/阶段测试/" in unmatched
+        assert "/射线源导论/A/" in unmatched
+
+    def test_depth_cap_three(self):
+        """未命中链条最多下降到第 3 层."""
+        tree = {
+            "/": [dir_row("一")],
+            "/一/": [dir_row("二", parent="/一/")],
+            "/一/二/": [dir_row("三", parent="/一/二/")],
+        }
+        transport = MemoryTransport()
+        add_share_page(transport)
+        for path, rows in tree.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        _matched, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/", 3, self.LOCAL)
+        assert unmatched == ["/一/", "/一/二/", "/一/二/三/"]
+
+    def test_walk_dirs_limit(self, monkeypatch):
+        """目录总数超上限抛 CloudError."""
+        monkeypatch.setattr(cloud_sync, "MAX_WALK_DIRS", 2)
+        transport = MemoryTransport()
+        add_share_page(transport)
+        add_dirents(transport, [dir_row("一"), dir_row("二"), dir_row("三")])
+        with pytest.raises(CloudError, match="目录过多"):
+            collect_candidates(self._client(transport), TOKEN, "/", 3, {})
+
+    def test_progress_callback(self):
+        """on_progress 逐层回调, 终值等于目录总数."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        add_dirents(transport, [dir_row("一"), dir_row("二")])
+        add_dirents(transport, [], path="/一/")
+        add_dirents(transport, [], path="/二/")
+        seen = []
+        collect_candidates(self._client(transport), TOKEN, "/", 3,
+                           self.LOCAL, on_progress=seen.append)
+        assert seen and seen[-1] == 2
+
+
 class TestPlanShare:
     """浏览: 目录收集 + 课程匹配(零登记)."""
 
     def test_plan_counts(self, tmp_path):
-        """两级树: 5 目录, 2 匹配, 3 未匹配."""
+        """两级树: 5 目录, 2 匹配, 3 未匹配(未匹配为完整路径)."""
         storage = Storage(str(tmp_path / "p.db"))
         try:
             seed_local(storage)
@@ -104,7 +205,8 @@ class TestPlanShare:
             assert {m.url for m in outcome.mounts} == {
                 subdir_url(TOKEN, f"/专业核心课程/{m}/")
                 for m in ("核仪器原理", "决策方法论")}
-            assert len(outcome.unmatched) == 3
+            assert outcome.unmatched == \
+                ["/专业核心课程/", "/其他/", "/其他/杂项/"]
             # 未登记
             for course in storage.list_courses():
                 assert storage.list_resources(course["id"]) == []

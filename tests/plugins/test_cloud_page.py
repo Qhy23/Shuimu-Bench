@@ -10,6 +10,7 @@ from shuimu.plugins.cloud.cloud_page import (
     CloudPage,
     PAGE_DISABLED,
     PAGE_MAIN,
+    _ROLE_COURSE,
     _ROLE_PATH,
 )
 
@@ -21,17 +22,17 @@ BROWSE_DETAIL = {
     "mounts": [{"path": "/专业核心课程/核仪器原理/", "name": "核仪器原理",
                 "url": SHARE_URL + "?p=x", "course_id": 2,
                 "course_name": "核仪器原理"}],
-    "unmatched": ["其他"],
+    "unmatched": ["/其他/"],
 }
 
 MOUNT_DETAIL = {
     "share": "多课程资料库",
     "token": "0123456789abcdef0123",
-    "depth": 2,
+    "depth": 3,
     "mounted": [{"course": "核仪器原理", "dir": "核仪器原理",
                  "url": SHARE_URL + "?p=x", "resource_id": 7}],
     "skipped": [],
-    "unmatched": ["其他"],
+    "unmatched": ["/其他/"],
 }
 
 
@@ -56,9 +57,11 @@ class FakeController:
         self.download_calls = []
         self.enabled_calls = []
 
-    def cloud_browse(self, url, max_depth=2):
-        """浏览替身."""
+    def cloud_browse(self, url, max_depth=3, on_progress=None):
+        """浏览替身(回放一次进度回调, 忠实还原 GUI 刷标签路径)."""
         self.browse_calls.append((url, max_depth))
+        if on_progress is not None:
+            on_progress(2)
         if not self.browse_ok:
             return ActionResult(False, "分享链接不存在或已过期",
                                 {"state": "cloud_error"})
@@ -66,15 +69,15 @@ class FakeController:
                                   " 匹配到课程 1 个",
                             dict(BROWSE_DETAIL))
 
-    def cloud_mount(self, url, max_depth=2):
+    def cloud_mount(self, url, max_depth=3):
         """挂载替身."""
         self.mount_calls.append((url, max_depth))
         return ActionResult(True, "资料库 «多课程资料库»: 新挂载 1,"
                                   " 已挂载 0, 未匹配 1", dict(MOUNT_DETAIL))
 
-    def cloud_mount_one(self, url, path, _max_depth=2):
-        """单挂载替身: 记录 path."""
-        self.mount_one_calls.append((url, path))
+    def cloud_mount_one(self, url, path, course_id=None, _max_depth=3):
+        """单挂载替身: 记录 path 与 course_id."""
+        self.mount_one_calls.append((url, path, course_id))
         return ActionResult(True, f"已挂载 {path} -> 核仪器原理", {})
 
     def cloud_download(self, url, path, out_dir=None, on_progress=None):
@@ -147,7 +150,7 @@ class TestActions:
         page, ctl, storage = make_page(qtbot, tmp_path)
         page.url_edit.setText(SHARE_URL)
         page.browse_button.click()
-        assert ctl.browse_calls == [(SHARE_URL, 2)]
+        assert ctl.browse_calls == [(SHARE_URL, 3)]
         tree = page.dir_tree
         assert tree.topLevelItemCount() == 2
         row0 = tree.topLevelItem(0)
@@ -185,7 +188,7 @@ class TestActions:
         page.resources_changed.connect(lambda: fired.append(True))
         page.status_message.connect(messages.append)
         page.mount_button.click()
-        assert ctl.mount_calls == [(SHARE_URL, 2)]
+        assert ctl.mount_calls == [(SHARE_URL, 3)]
         assert fired == [True]
         assert messages and "新挂载 1" in messages[0]
         rows = {page.dir_tree.topLevelItem(i).text(0):
@@ -211,7 +214,7 @@ class TestMountOne:
         page._browse()
 
     def test_rows_carry_path_role(self, qtbot, tmp_path):
-        """匹配行带目录路径(单挂载定位), 未匹配行不带."""
+        """匹配行与未匹配行都带目录路径(单挂载/手动挂载定位)."""
         page, _ctl, storage = make_page(qtbot, tmp_path)
         self._browse(page)
         try:
@@ -220,7 +223,9 @@ class TestMountOne:
                      for i in range(page.dir_tree.topLevelItemCount())}
             assert items["核仪器原理"].data(0, _ROLE_PATH) == \
                 "/专业核心课程/核仪器原理/"
-            assert items["其他"].data(0, _ROLE_PATH) is None
+            assert items["其他"].data(0, _ROLE_PATH) == "/其他/"
+            # 未匹配行不带课程 role(手动挂载分支依据)
+            assert items["其他"].data(0, _ROLE_COURSE) is None
         finally:
             storage.close()
 
@@ -233,13 +238,13 @@ class TestMountOne:
         target = None
         for i in range(page.dir_tree.topLevelItemCount()):
             item = page.dir_tree.topLevelItem(i)
-            if item.data(0, _ROLE_PATH) is not None:
+            if item.data(0, _ROLE_COURSE) is not None:
                 target = item
                 break
         page._mount_row(target)
         try:
             assert ctl.mount_one_calls == \
-                [(SHARE_URL, "/专业核心课程/核仪器原理/")]
+                [(SHARE_URL, "/专业核心课程/核仪器原理/", None)]
             assert not ctl.mount_calls            # 未动整库挂载
             assert target.text(2) == "已挂载"
             assert emitted
@@ -252,6 +257,92 @@ class TestMountOne:
         try:
             assert page.dir_tree.contextMenuPolicy() == \
                 Qt.ContextMenuPolicy.CustomContextMenu
+        finally:
+            storage.close()
+
+
+class _FakeInputDialog:
+    """替代 QInputDialog.getItem 的假件(返回固定选择)."""
+
+    def __init__(self, picked, ok=True):
+        self._picked = picked
+        self._ok = ok
+        self.titles = []
+
+    def get_item(self, *args, **_kwargs):
+        """记录对话框标题(第 2 个位置参数)并返回固定结果."""
+        self.titles.append(args[1] if len(args) > 1 else "")
+        return self._picked, self._ok
+
+    # 与 Qt 同名的驼峰入口(测试经 monkeypatch 以 getItem 调用)
+    getItem = get_item
+
+
+class TestMountRowManual:
+    """未匹配行右键手动挂载 (2026-11-27)."""
+
+    def _browse(self, page):
+        """走一遍浏览填充表格."""
+        page.url_edit.setText(SHARE_URL)
+        page._browse()
+
+    def _unmatched_item(self, page):
+        """取第一个未匹配行(有 path 无 course)."""
+        for i in range(page.dir_tree.topLevelItemCount()):
+            item = page.dir_tree.topLevelItem(i)
+            if item.data(0, _ROLE_PATH) is not None and \
+                    item.data(0, _ROLE_COURSE) is None:
+                return item
+        return None
+
+    def test_manual_mount_with_picker(self, qtbot, tmp_path, monkeypatch):
+        """选课程后调单挂载动作(带 course_id), 行回填课程与状态."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        target_id = storage.add_course("目标课")
+        self._browse(page)
+        target = self._unmatched_item(page)
+        fake = _FakeInputDialog("目标课")
+        monkeypatch.setattr(
+            "shuimu.plugins.cloud.cloud_page.QInputDialog", fake)
+        emitted = []
+        page.resources_changed.connect(lambda: emitted.append(True))
+        page._mount_row_manual(target)
+        try:
+            assert ctl.mount_one_calls == \
+                [(SHARE_URL, "/其他/", target_id)]
+            assert fake.titles == ["挂载到课程"]
+            assert target.text(1) == "目标课"
+            assert target.text(2) == "已挂载"
+            assert emitted
+        finally:
+            storage.close()
+
+    def test_manual_mount_cancelled_noop(self, qtbot, tmp_path,
+                                         monkeypatch):
+        """取消选择器不触发动作."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        storage.add_course("目标课")
+        self._browse(page)
+        target = self._unmatched_item(page)
+        monkeypatch.setattr(
+            "shuimu.plugins.cloud.cloud_page.QInputDialog",
+            _FakeInputDialog("目标课", ok=False))
+        page._mount_row_manual(target)
+        try:
+            assert not ctl.mount_one_calls
+            assert target.text(2) == "未匹配"
+        finally:
+            storage.close()
+
+    def test_manual_mount_no_courses_hint(self, qtbot, tmp_path):
+        """无本地课程: 提示先建课, 不弹选择器."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        target = self._unmatched_item(page)
+        page._mount_row_manual(target)
+        try:
+            assert not ctl.mount_one_calls
+            assert "新建课程" in page.hint_label.text()
         finally:
             storage.close()
 
@@ -294,10 +385,10 @@ class TestDownloadRow:
         page._browse()
 
     def _matched_item(self, page):
-        """取第一个带 path 的行."""
+        """取第一个匹配行(带 course role, 未匹配行也带 path 须排除)."""
         for i in range(page.dir_tree.topLevelItemCount()):
             item = page.dir_tree.topLevelItem(i)
-            if item.data(0, _ROLE_PATH) is not None:
+            if item.data(0, _ROLE_COURSE) is not None:
                 return item
         return None
 

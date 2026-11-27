@@ -17,6 +17,7 @@ from tests.core.test_cloud import (
 TREE = {
     "/": [dir_row("专业核心课程")],
     "/专业核心课程/": [dir_row("核仪器原理"), dir_row("无关目录")],
+    "/专业核心课程/无关目录/": [],
 }
 
 
