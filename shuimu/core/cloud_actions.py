@@ -10,6 +10,7 @@ from shuimu.core.campus_net import TransportError
 from shuimu.core.cloud import CloudClient, CloudError, parse_share_url
 from shuimu.core.cloud_sync import (
     clamp_depth,
+    download_share_dir,
     mount_share,
     plan_share,
     register_mount,
@@ -140,4 +141,65 @@ class CloudActions:
             detail=detail)
         message = f"已挂载过: {plan.name} -> {plan.course_name}" if skipped \
             else f"已挂载 {plan.name} -> {plan.course_name}"
+        return ActionResult(True, message, detail)
+
+    def cloud_download(self, url: str, path: str, out_dir: str = None,
+                       on_progress=None) -> ActionResult:
+        """下载分享库中的一个目录到本地, 按结构落盘 (2026-11-24 todo#6).
+
+        path 语义同 cloud_mount_one(重新浏览定位, 须匹配到课程);
+        out_dir 缺省取该课程的真实文件目录. 改版服务端无目录整树
+        zip, 走 dirents 遍历 + 逐文件下载(已存在且同大小跳过, 重名
+        加 _1 不覆盖), on_progress(index, total, name) 逐文件回调;
+        不动既有索引(挂载的链接资源仍有效). 留痕 action=cloud_download.
+        """
+        gate = self._cloud_gate()
+        if gate is not None:
+            return gate
+        try:
+            ref = parse_share_url(url)
+        except CloudError as exc:
+            return ActionResult(False, str(exc))
+        client = CloudClient(self._campus_transport_factory())
+        try:
+            planned = plan_share(self.storage, client, ref.root_url)
+        except TransportError as exc:
+            return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
+                                {"state": "network_error"})
+        except CloudError as exc:
+            return ActionResult(False, str(exc), {"state": "cloud_error"})
+        plan = next((item for item in planned.mounts
+                     if item.path == path), None)
+        if plan is None:
+            return ActionResult(False,
+                                f"目录未匹配到本地课程: {path or '(根)'}")
+        if out_dir is None:
+            out_dir = self.course_real_dir(plan.course_id)
+            if not out_dir:
+                return ActionResult(
+                    False,
+                    f"课程 {plan.course_name} 没有真实文件目录, 请指定"
+                    "下载目录或在课程右键设置文件目录")
+        try:
+            stats = download_share_dir(client, ref.token, path, out_dir,
+                                       on_progress=on_progress)
+        except TransportError as exc:
+            return ActionResult(False, f"暂时无法下载(网络异常): {exc}",
+                                {"state": "network_error"})
+        except CloudError as exc:
+            return ActionResult(False, str(exc), {"state": "cloud_error"})
+        except OSError as exc:
+            return ActionResult(False, f"下载落盘失败: {exc}")
+        detail = {"share": planned.share_title, "path": path,
+                  "out_dir": out_dir, **stats}
+        self.storage.log_operation(
+            "cloud_download",
+            params={"url": planned.share.root_url, "path": path},
+            path_snapshot=out_dir, detail=detail)
+        message = (f"已下载 {plan.name} 到 {out_dir}: "
+                   f"{stats['files']} 个文件 {stats['folders']} 个文件夹")
+        if stats["skipped"]:
+            message += f"(已存在跳过 {stats['skipped']})"
+        if stats["renamed"]:
+            message += f"(重名改名 {stats['renamed']})"
         return ActionResult(True, message, detail)

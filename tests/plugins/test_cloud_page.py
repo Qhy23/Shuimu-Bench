@@ -53,6 +53,7 @@ class FakeController:
         self.browse_calls = []
         self.mount_calls = []
         self.mount_one_calls = []
+        self.download_calls = []
         self.enabled_calls = []
 
     def cloud_browse(self, url, max_depth=2):
@@ -75,6 +76,18 @@ class FakeController:
         """单挂载替身: 记录 path."""
         self.mount_one_calls.append((url, path))
         return ActionResult(True, f"已挂载 {path} -> 核仪器原理", {})
+
+    def cloud_download(self, url, path, out_dir=None, on_progress=None):
+        """下载替身: 记录入参并回放一次进度回调."""
+        self.download_calls.append((url, path, out_dir))
+        if on_progress is not None:
+            on_progress(1, 2, "讲义.pdf")
+        return ActionResult(True, f"已下载 {path}: 2 个文件 1 个文件夹 "
+                                  f"到 {out_dir}", {"files": 2})
+
+    def course_real_dir(self, course_id):
+        """真实文件目录替身."""
+        return f"/real/{course_id}"
 
     def set_plugin_enabled(self, plugin_id, enabled, confirm=None):
         """启用替身(confirm 回调由真实 controller 内部触发, 替身不弹框)."""
@@ -239,5 +252,83 @@ class TestMountOne:
         try:
             assert page.dir_tree.contextMenuPolicy() == \
                 Qt.ContextMenuPolicy.CustomContextMenu
+        finally:
+            storage.close()
+
+
+class _FakeDirDialog:
+    """替代 QFileDialog.getExistingDirectory 的假件(返回固定目录)."""
+
+    def __init__(self, picked):
+        """picked 为选择器将返回的目录("" 模拟取消)."""
+        self._picked = picked
+        self.seeds = []
+
+    def instance(self):
+        """返回与 Qt 同名方法的轻量对象."""
+        dialog = self
+
+        class _Shim:
+            """静态方法形态."""
+
+            # pylint: disable=invalid-name
+            class Option:
+                """ShowDirsOnly 占位."""
+
+                ShowDirsOnly = 0x00000001
+
+            @staticmethod
+            def getExistingDirectory(*args, **_kwargs):
+                """记录种子目录(第 3 个位置参数)并返回固定结果."""
+                dialog.seeds.append(args[2] if len(args) > 2 else "")
+                return dialog._picked
+        return _Shim()
+
+
+class TestDownloadRow:
+    """行右键下载目录 (2026-11-24 todo#6)."""
+
+    def _browse(self, page):
+        """走一遍浏览填充表格."""
+        page.url_edit.setText(SHARE_URL)
+        page._browse()
+
+    def _matched_item(self, page):
+        """取第一个带 path 的行."""
+        for i in range(page.dir_tree.topLevelItemCount()):
+            item = page.dir_tree.topLevelItem(i)
+            if item.data(0, _ROLE_PATH) is not None:
+                return item
+        return None
+
+    def test_download_row_with_picker(self, qtbot, tmp_path, monkeypatch):
+        """选择落点后调下载动作, 行状态变已下载."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        target = self._matched_item(page)
+        fake = _FakeDirDialog(str(tmp_path / "dl"))
+        monkeypatch.setattr("shuimu.plugins.cloud.cloud_page.QFileDialog",
+                            fake.instance())
+        page._download_row(target)
+        try:
+            assert ctl.download_calls == \
+                [(SHARE_URL, "/专业核心课程/核仪器原理/", str(tmp_path / "dl"))]
+            assert target.text(2) == "已下载"
+            # 种子为课程真实文件目录(默认落点)
+            assert fake.seeds == ["/real/2"]
+        finally:
+            storage.close()
+
+    def test_download_cancelled_noop(self, qtbot, tmp_path, monkeypatch):
+        """取消选择器不触发下载."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        target = self._matched_item(page)
+        monkeypatch.setattr("shuimu.plugins.cloud.cloud_page.QFileDialog",
+                            _FakeDirDialog("").instance())
+        page._download_row(target)
+        try:
+            assert not ctl.download_calls
+            assert target.text(2) == "待挂载"
         finally:
             storage.close()

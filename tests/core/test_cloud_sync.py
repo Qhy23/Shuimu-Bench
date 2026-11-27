@@ -1,10 +1,13 @@
 """cloud_sync.py 单元测试: 课程匹配与挂载编排(假 transport, tmp 库)."""
 
+
 import pytest
 
 from shuimu.core.campus_net import MemoryTransport
 from shuimu.core.cloud import CloudClient, CloudError, subdir_url
+from shuimu.core.cloud import CloudDirent
 from shuimu.core.cloud_sync import (
+    download_share_dir,
     clamp_depth,
     match_course,
     mount_share,
@@ -196,3 +199,76 @@ class TestMountShare:
             assert "未匹配 3" in outcome.summary()
         finally:
             storage.close()
+
+
+class _FakeDownloadClient:
+    """download_share_dir 的假客户端: 目录树 + 文件字节由表驱动."""
+
+    def __init__(self, tree, payloads):
+        """tree: {目录路径: [CloudDirent...]}; payloads: {文件路径: 字节}."""
+        self._tree = tree
+        self._payloads = payloads
+        self.downloaded = []
+
+    def dirents(self, _token, path):
+        """按目录路径回条目."""
+        return self._tree.get(path, [])
+
+    def download_file(self, _token, file_path):
+        """记录并回文件字节."""
+        self.downloaded.append(file_path)
+        return self._payloads[file_path]
+
+
+class TestDownloadShareDir:
+    """递归遍历逐文件下载 (2026-11-24 todo#6 v2)."""
+
+    def _client(self):
+        """两级结构: 子目录 + 两个文件."""
+        tree = {"/课/": [
+            CloudDirent(name="讲义.txt", path="/课/讲义.txt",
+                        is_dir=False, size=1),
+            CloudDirent(name="子", path="/课/子/", is_dir=True),
+            CloudDirent(name="题.pdf", path="/课/题.pdf",
+                        is_dir=False, size=1),
+        ], "/课/子/": [
+            CloudDirent(name="文.pdf", path="/课/子/文.pdf",
+                        is_dir=False, size=1),
+        ]}
+        return _FakeDownloadClient(
+            tree, {"/课/讲义.txt": b"x", "/课/题.pdf": b"q",
+                   "/课/子/文.pdf": b"p"})
+
+    def test_structure_rebuilt(self, tmp_path):
+        """子目录与文件按原结构落盘."""
+        client = self._client()
+        stats = download_share_dir(client, "t", "/课/", str(tmp_path))
+        assert stats["files"] == 3 and stats["folders"] == 1
+        assert (tmp_path / "讲义.txt").read_bytes() == b"x"
+        assert (tmp_path / "子" / "文.pdf").read_bytes() == b"p"
+
+    def test_existing_same_size_skipped(self, tmp_path):
+        """已存在且同大小跳过, 不重复请求."""
+        (tmp_path / "讲义.txt").write_text("x", encoding="utf-8")
+        client = self._client()
+        stats = download_share_dir(client, "t", "/课/", str(tmp_path))
+        assert stats["skipped"] == 1 and stats["files"] == 2
+        assert "/课/讲义.txt" not in client.downloaded
+
+    def test_existing_different_size_renamed(self, tmp_path):
+        """同名不同大小加 _1, 不覆盖."""
+        (tmp_path / "讲义.txt").write_text("old-content", encoding="utf-8")
+        client = self._client()
+        stats = download_share_dir(client, "t", "/课/", str(tmp_path))
+        assert stats["renamed"] == 1
+        assert (tmp_path / "讲义.txt").read_text(
+            encoding="utf-8") == "old-content"
+        assert (tmp_path / "讲义_1.txt").read_bytes() == b"x"
+
+    def test_progress_callback(self, tmp_path):
+        """on_progress 逐文件回调."""
+        seen = []
+        download_share_dir(self._client(), "t", "/课/", str(tmp_path),
+                           on_progress=lambda i, n, name:
+                           seen.append((i, n, name)))
+        assert len(seen) == 3 and seen[0][1] == 3

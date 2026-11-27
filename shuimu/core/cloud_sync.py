@@ -5,11 +5,15 @@ controller(留痕动作)与插件壳共用的业务层: 协议在 core/cloud.py,
 不整库下载: 只把匹配课程的子目录链接登记为 kind=link 资源.
 """
 
+import os
 import sqlite3
 from dataclasses import dataclass, field
 
 from shuimu.core.cloud import (
+    MAX_WALK_DIRS,
     CloudClient,
+    CloudError,
+    normalize_dir_path,
     ShareRef,
     parse_share_url,
     subdir_url,
@@ -154,3 +158,69 @@ def mount_share(storage, client: CloudClient, url: str,
         outcome.mounted.append(
             (plan.course_name, plan.name, plan.url, rid))
     return outcome
+
+
+# 逐文件下载的安全上限(防失控分享库把下载拖死)
+MAX_DOWNLOAD_FILES = 1000
+
+
+def _safe_name(name: str) -> str:
+    """文件/目录名落盘清洗: 去路径分隔符/控制符/非法字符."""
+    cleaned = "".join(
+        ch if ch.isprintable() and ch not in '\\/:*?"<>|' else "_"
+        for ch in str(name or ""))
+    cleaned = cleaned.strip().strip(". ")
+    return cleaned or "cloud_file"
+
+
+def download_share_dir(client, token: str, path: str, out_dir: str,
+                       on_progress=None) -> dict:
+    """递归遍历分享目录并逐文件下载, 本地重建结构 (2026-11-24 todo#6).
+
+    改版服务端无目录整树 zip(分享页仅文件行有下载), 故走 dirents
+    遍历 + files/?p=..&dl=1 逐文件拉取. 已存在且同大小的文件跳过
+    (重复下载幂等); 重名不同内容加 _1 不覆盖. on_progress(index,
+    total, name) 在每个文件下载前回调(GUI 进度提示用).
+    """
+    root = normalize_dir_path(path)
+    queue = [(root, "")]
+    folders = 0
+    files = []
+    while queue:
+        current, rel = queue.pop(0)
+        for item in client.dirents(token, current):
+            name = _safe_name(item.name)
+            if item.is_dir:
+                folders += 1
+                if folders > MAX_WALK_DIRS:
+                    raise CloudError("分享库目录过多, 请缩小下载范围")
+                queue.append((item.path, os.path.join(rel, name)))
+            else:
+                files.append((item, rel, name))
+                if len(files) > MAX_DOWNLOAD_FILES:
+                    raise CloudError("分享库文件过多, 请缩小下载范围")
+    stats = {"folders": folders, "files": 0, "skipped": 0, "renamed": 0}
+    total = len(files)
+    for index, (dirent, rel, name) in enumerate(files, 1):
+        if on_progress is not None:
+            on_progress(index, total, dirent.name)
+        target = os.path.join(out_dir, rel, name)
+        os.makedirs(os.path.dirname(target) or out_dir, exist_ok=True)
+        if os.path.exists(target) and \
+                os.path.getsize(target) == dirent.size:
+            stats["skipped"] += 1
+            continue
+        if os.path.exists(target):
+            base, ext = os.path.splitext(target)
+            candidate = f"{base}_1{ext}"
+            counter = 1
+            while os.path.exists(candidate):
+                counter += 1
+                candidate = f"{base}_{counter}{ext}"
+            target = candidate
+            stats["renamed"] += 1
+        data = client.download_file(token, dirent.path)
+        with open(target, "wb") as f:
+            f.write(data)
+        stats["files"] += 1
+    return stats

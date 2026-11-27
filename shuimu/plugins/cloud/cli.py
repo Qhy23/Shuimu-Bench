@@ -8,7 +8,7 @@ import sys
 from shuimu.core.actions import ActionResult
 from shuimu.core.controller import Controller
 
-CLOUD_COMMANDS = ("cloud-browse", "cloud-mount")
+CLOUD_COMMANDS = ("cloud-browse", "cloud-mount", "cloud-download")
 
 
 def build_cloud_subcommands(sub) -> None:
@@ -26,6 +26,15 @@ def build_cloud_subcommands(sub) -> None:
     p_mount.add_argument("url", help="分享链接(.../d/<分享id>/)")
     p_mount.add_argument("--depth", type=int, default=2,
                          help="目录匹配递归层数(1-3, 默认 2)")
+    p_dl = sub.add_parser(
+        "cloud-download",
+        help="按结构下载分享库的一个目录到本地(默认课程真实文件目录)")
+    p_dl.add_argument("url", help="分享链接(.../d/<分享id>/)")
+    p_dl.add_argument("--path", required=True,
+                      help="要下载的目录路径(cloud-browse 输出第一列)")
+    p_dl.add_argument("--out", dest="out_dir", metavar="DIR",
+                      help="下载落点(缺省用匹配课程的真实文件目录)")
+
     p_mount.add_argument("--only", metavar="PATH",
                           help="只挂载该子目录(路径见 cloud-browse 输出"
                                "第一列; 缺省挂载全部匹配目录)")
@@ -39,6 +48,9 @@ def run_cloud_command(ctl: Controller, args) -> int:
         if result.ok:
             _print_plans(result)
         return code
+    if args.command == "cloud-download":
+        return _emit(ctl.cloud_download(args.url, args.path,
+                                        out_dir=args.out_dir))
     if args.only:
         return _emit(ctl.cloud_mount_one(args.url, args.only, args.depth))
     result = ctl.cloud_mount(args.url, args.depth)

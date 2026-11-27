@@ -16,7 +16,7 @@ cloud_probe.py):
 import json
 import re
 from dataclasses import dataclass
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 CLOUD_ORIGIN = "https://cloud.tsinghua.edu.cn"
 CLOUD_HOST = "cloud.tsinghua.edu.cn"
@@ -93,6 +93,18 @@ def parse_share_url(url: str) -> ShareRef:
     return ShareRef(token=token, path=normalize_dir_path(raw_path))
 
 
+def file_download_url(token: str, file_path: str) -> str:
+    """文件下载地址(分享页 files/?p=..&dl=1).
+
+    实测(2026-11-24 真实探针): 302 到 seafhttp 签名直链后 200 回文件
+    字节; 改版服务端的分享页只有文件行有下载, 目录整树 zip 端点不
+    存在, 目录下载须遍历后逐文件拉取(见 cloud_sync.download_share_dir).
+    文件路径不走 _quote_path(那是目录语义, 会补尾斜杠).
+    """
+    return (f"{CLOUD_ORIGIN}{SHARE_PAGE_PATH.format(token=token)}"
+            f"files/?p={quote(file_path, safe='')}&dl=1")
+
+
 def subdir_url(token: str, path: str) -> str:
     """目录的网页地址(?p= 形参, 经系统浏览器可直接打开)."""
     encoded = quote(normalize_dir_path(path), safe="")
@@ -159,6 +171,32 @@ class CloudClient:
                 name=name, path=full, is_dir=is_dir, size=size,
                 mtime=str(mtime or "")))
         return result
+
+    def download_file(self, token: str, file_path: str) -> bytes:
+        """下载单个文件; 手动跟随 30x 到签名直链(传输层单跳不自动跟).
+
+        匿名访问无需会话; 最终响应为 HTML(错误页)时抛错, 防止把页面
+        当文件落盘. (2026-11-24 todo#6)
+        """
+        url = file_download_url(token, file_path)
+        for _hop in range(5):
+            response = self._transport.fetch(url)
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.header("Location") or ""
+                if not location:
+                    break
+                url = urljoin(url, location)
+                continue
+            if response.status == 404:
+                raise CloudError("分享链接不存在或已过期")
+            if response.status != 200:
+                raise CloudError(f"云盘返回错误(HTTP {response.status})")
+            content_type = (response.header("Content-Type") or "").lower()
+            head = response.content[:256].lstrip().lower()
+            if "text/html" in content_type or head.startswith(b"<"):
+                raise CloudError("该目录无法下载(服务端返回了页面而非文件)")
+            return response.content
+        raise CloudError("下载重定向次数过多")
 
     def share_title(self, token: str) -> str:
         """分享页 og:title(分享库显示名); 取不到返回空串(宽容, 非关键)."""

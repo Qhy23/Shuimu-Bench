@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QFileDialog,
     QLineEdit,
     QMenu,
     QPushButton,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shuimu.core.config import workspace_root_value
 from shuimu.core.controller import Controller
 from shuimu.gui import theme
 from shuimu.gui.dialogs import confirm_network_enable, warn
@@ -28,6 +30,7 @@ from shuimu.gui.dialogs import confirm_network_enable, warn
 PAGE_DISABLED, PAGE_MAIN = 0, 1
 
 _ROLE_PATH = Qt.ItemDataRole.UserRole
+_ROLE_COURSE = Qt.ItemDataRole.UserRole + 1
 
 
 class CloudPage(QWidget):
@@ -183,6 +186,9 @@ class CloudPage(QWidget):
         action = menu.addAction("挂载此目录")
         action.setToolTip("只把该目录登记为其匹配课程的链接资源")
         action.triggered.connect(lambda: self._mount_row(item))
+        download = menu.addAction("下载此目录...")
+        download.setToolTip("按目录结构下载到本地(默认该课程的真实文件目录)")
+        download.triggered.connect(lambda: self._download_row(item))
         menu.exec(self.dir_tree.viewport().mapToGlobal(pos))
 
     def _mount_row(self, item) -> None:
@@ -199,6 +205,36 @@ class CloudPage(QWidget):
             item.setText(2, "已挂载")
             self.resources_changed.emit()
 
+    def _download_row(self, item) -> None:
+        """按结构下载该目录 (2026-11-24 todo#6): 选择落点后整树 zip 落盘."""
+        if not self._browse_url:
+            return
+        course_id = item.data(0, _ROLE_COURSE)
+        seed = ""
+        if course_id is not None:
+            seed = self._ctl.course_real_dir(course_id)
+        picked = QFileDialog.getExistingDirectory(
+            self, "选择下载位置", seed or workspace_root_value(
+                self._ctl.config),
+            options=QFileDialog.Option.ShowDirsOnly)
+        if not picked:
+            return
+        self._set_busy(True, "正在下载目录...")
+
+        def _progress(index, total, name):
+            """逐文件进度提示(同步调用期间刷 UI)."""
+            self.share_label.setText(f"正在下载 {index}/{total}: {name}")
+            QApplication.processEvents()
+        result = self._ctl.cloud_download(
+            self._browse_url, item.data(0, _ROLE_PATH), out_dir=picked,
+            on_progress=_progress)
+        self._set_busy(False)
+        self.status_message.emit(result.message)
+        if result.ok:
+            item.setText(2, "已下载")
+        if not result.ok:
+            warn(self, "下载失败", result.message)
+
     def _set_busy(self, busy: bool, text: str = "") -> None:
         """同步网络调用期间禁用按钮并提示(与学堂页同款取舍)."""
         self.browse_button.setEnabled(not busy)
@@ -214,16 +250,19 @@ class CloudPage(QWidget):
         self.share_label.setText(f"«{title}»")
         mounts = list(detail.get("mounts") or [])
         unmatched = list(detail.get("unmatched") or [])
-        rows = ([(m["name"], m["course_name"], m["path"]) for m in mounts]
-                + [(name, "", None) for name in unmatched])
-        rows.sort(key=lambda row: row[0])
+        rows = ([(m, "待挂载") for m in mounts]
+                + [({"name": name, "course_name": ""}, "未匹配")
+                   for name in unmatched])
+        rows.sort(key=lambda row: row[0]["name"])
         self.dir_tree.clear()
-        for name, course, path in rows:
+        for mount, state in rows:
             item = QTreeWidgetItem(
-                [name, course, "待挂载" if course else "未匹配"])
-            if not course:
+                [mount["name"], mount["course_name"], state])
+            if not mount["course_name"]:
                 item.setForeground(1, Qt.GlobalColor.gray)
             else:
-                item.setData(0, _ROLE_PATH, path)  # 右键单挂载定位用
+                # 右键单挂载/下载定位: path 目录路径, course_id 取默认落点
+                item.setData(0, _ROLE_PATH, mount["path"])
+                item.setData(0, _ROLE_COURSE, mount.get("course_id"))
             self.dir_tree.addTopLevelItem(item)
         self.mount_button.setEnabled(bool(mounts))

@@ -13,6 +13,7 @@ from shuimu.core.cloud import (
     ProtocolChangedError,
     normalize_dir_path,
     parse_share_url,
+    file_download_url,
     subdir_url,
 )
 
@@ -285,3 +286,44 @@ class TestWalkDirs:
         client = CloudClient(transport)
         with pytest.raises(CloudError, match="目录过多"):
             client.walk_dirs(TOKEN, max_depth=2)
+
+
+
+
+class TestDownloadFile:
+    """文件下载 (2026-11-24 todo#6, 真实探针: 302 -> seafhttp 直链)."""
+
+    def test_url_format(self):
+        """files/?p=..&dl=1, 文件路径不补尾斜杠."""
+        assert file_download_url(TOKEN, "/a/b.pdf") == \
+            f"{CLOUD_ORIGIN}/d/{TOKEN}/files/?p=%2Fa%2Fb.pdf&dl=1"
+
+    def test_follows_redirect_to_bytes(self):
+        """302 到签名地址后拿到文件字节."""
+        transport = MemoryTransport()
+        transport.add("GET", file_download_url(TOKEN, "/a/b.pdf"),
+                      status=302, location="/seafhttp/files/signed-f")
+        transport.add("GET", f"{CLOUD_ORIGIN}/seafhttp/files/signed-f",
+                      headers=[("Content-Type", "application/pdf")],
+                      content=b"%PDF-x")
+        assert CloudClient(transport).download_file(
+            TOKEN, "/a/b.pdf") == b"%PDF-x"
+
+    def test_html_response_rejected(self):
+        """最终响应是页面 -> 报错不返回字节."""
+        transport = MemoryTransport()
+        transport.add("GET", file_download_url(TOKEN, "/a/b.pdf"),
+                      headers=[("Content-Type", "text/html")],
+                      text="<html>login</html>")
+        with pytest.raises(CloudError) as exc:
+            CloudClient(transport).download_file(TOKEN, "/a/b.pdf")
+        assert "无法下载" in str(exc.value)
+
+    def test_redirect_loop_raises(self):
+        """重定向循环 -> 次数过多."""
+        transport = MemoryTransport()
+        url = file_download_url(TOKEN, "/a/b.pdf")
+        transport.add("GET", url, status=302, location=url)
+        with pytest.raises(CloudError) as exc:
+            CloudClient(transport).download_file(TOKEN, "/a/b.pdf")
+        assert "重定向" in str(exc.value)

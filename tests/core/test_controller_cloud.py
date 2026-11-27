@@ -7,8 +7,11 @@ import pytest
 from shuimu.core.campus_net import MemoryTransport, TransportError
 from shuimu.core.controller import Controller
 from shuimu.core.storage import Storage
+from shuimu.core.cloud import file_download_url
 from tests.core.test_cloud import (
+    CLOUD_ORIGIN,
     SHARE_URL,
+    TOKEN,
     add_dirents,
     add_share_page,
     dir_row,
@@ -270,3 +273,89 @@ class TestCloudMountOne:
         ops = [row for row in controller.storage.list_operations()
                if row["action"] == "cloud_mount"]
         assert len(ops) == 2  # 两次成功留痕, 失败不留
+
+
+def _file_row(name, parent):
+    """构造文件行(与服务端实测形态一致)."""
+    return {"is_dir": False, "file_name": name,
+            "file_path": f"{parent}{name}", "size": len(name)}
+
+
+def _add_download_routes(transport, payload_map: dict):
+    """逐文件下载端点: files/?p=..&dl=1 -> 302 -> 字节."""
+    for index, (file_path, payload) in enumerate(payload_map.items()):
+        transport.add("GET", file_download_url(TOKEN, file_path),
+                      status=302, location=f"/seafhttp/files/f{index}")
+        transport.add("GET", f"{CLOUD_ORIGIN}/seafhttp/files/f{index}",
+                      headers=[("Content-Type", "application/pdf")],
+                      content=payload)
+
+
+class TestCloudDownload:
+    """按结构下载目录到课程真实文件目录 (2026-11-24 todo#6)."""
+
+    def _prepare(self, ctl_cloud, real_dir=None):
+        """一个匹配目录 + 两门课程 + zip 路由, 返回 (ctl, transport, id_a)."""
+        controller, transport, tmp_path = ctl_cloud
+        enable_cloud(controller)
+        add_share_page(transport, title="双课库")
+        add_dirents(transport, [dir_row("课程A资料"), dir_row("课程B资料")])
+        target = real_dir or (tmp_path / "real-a")
+        target.mkdir(exist_ok=True)
+        id_a = controller.storage.add_course("课程A资料", str(target))
+        controller.storage.add_course("课程B资料",
+                                      str(tmp_path / "real-b"))
+        add_dirents(transport, [
+            _file_row("讲义.txt", "/课程A资料/"),
+            dir_row("子目录", parent="/课程A资料/"),
+            _file_row("题.pdf", "/课程A资料/")])
+        add_dirents(transport, [
+            _file_row("文.pdf", "/课程A资料/子目录/")], path="/课程A资料/子目录/")
+        _add_download_routes(transport, {
+            "/课程A资料/讲义.txt": b"x",
+            "/课程A资料/题.pdf": b"q",
+            "/课程A资料/子目录/文.pdf": b"p"})
+        return controller, transport, id_a, target
+
+    def test_download_defaults_to_real_dir(self, ctl_cloud):
+        """缺省落课程真实文件目录, 结构保留, 留痕 cloud_download."""
+        controller, _transport, _id_a, target = self._prepare(ctl_cloud)
+        result = controller.cloud_download(SHARE_URL, "/课程A资料/")
+        assert result.ok
+        assert "3 个文件 1 个文件夹" in result.message
+        assert str(target) in result.message
+        assert (target / "讲义.txt").read_bytes() == b"x"
+        assert (target / "题.pdf").read_bytes() == b"q"
+        assert (target / "子目录" / "文.pdf").read_bytes() == b"p"
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_download"]
+        assert len(ops) == 1
+        assert json.loads(ops[0]["detail"])["files"] == 3
+
+    def test_download_explicit_out_dir(self, ctl_cloud, tmp_path):
+        """显式 out_dir 落指定目录."""
+        controller, _transport, _id_a, _target = self._prepare(ctl_cloud)
+        custom = tmp_path / "custom"
+        custom.mkdir()
+        result = controller.cloud_download(SHARE_URL, "/课程A资料/",
+                                           out_dir=str(custom))
+        assert result.ok
+        assert (custom / "讲义.txt").exists()
+
+    def test_download_unmatched_path_fails(self, ctl_cloud):
+        """未匹配路径失败且零落盘零留痕."""
+        controller, _transport, _id_a, target = self._prepare(ctl_cloud)
+        result = controller.cloud_download(SHARE_URL, "/不存在/")
+        assert not result.ok and "未匹配" in result.message
+        assert not list(target.iterdir())
+        assert not [row for row in controller.storage.list_operations()
+                    if row["action"] == "cloud_download"]
+
+    def test_download_without_real_dir_prompts(self, ctl_cloud):
+        """课程无真实文件目录: 明确提示指定目录或先设置."""
+        controller, _transport, _ia, _target = self._prepare(ctl_cloud)
+        course_b = next(row for row in controller.storage.list_courses()
+                        if row["name"] == "课程B资料")
+        controller.storage.set_course_real_dir(course_b["id"], "")
+        result = controller.cloud_download(SHARE_URL, "/课程B资料/")
+        assert not result.ok and "真实文件目录" in result.message
