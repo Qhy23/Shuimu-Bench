@@ -16,6 +16,8 @@ from shuimu.core.campus_catalog import (
     load_catalog,
     merge_semester,
     parse_catalog_page,
+    previous_semester,
+    recent_semesters,
     save_catalog,
     valid_semester,
 )
@@ -26,6 +28,12 @@ from shuimu.core.learn import INFO_XSRF_URL
 SEMESTER = "2026-2027-1"
 PAGE1_URL = (JXMH_BASE + "/xkBks.vxkBksJxjhBs.do?m=kkxxSearch"
              f"&p_xnxq={SEMESTER}")
+
+
+def page_url(semester):
+    """某学期的开课目录首页地址."""
+    return (JXMH_BASE + "/xkBks.vxkBksJxjhBs.do?m=kkxxSearch"
+            f"&p_xnxq={semester}")
 PAGE2_URL = PAGE1_URL + "&page=2"
 
 
@@ -111,6 +119,21 @@ class TestSemesterHelpers:
         assert current_semester_code(date(2027, 4, 1)) == "2026-2027-2"
         assert current_semester_code(date(2027, 7, 15)) == "2026-2027-3"
 
+    def test_previous_semester(self):
+        """学期回推: -1 跨学年到上一学年 -3."""
+        assert previous_semester("2025-2026-2") == "2025-2026-1"
+        assert previous_semester("2025-2026-3") == "2025-2026-2"
+        assert previous_semester("2026-2027-1") == "2025-2026-3"
+        with pytest.raises(CatalogError, match="形态"):
+            previous_semester("bad")
+
+    def test_recent_semesters_group(self):
+        """缺省 4 个学期 = 最近一组可用的秋/春/夏 + 当前."""
+        assert recent_semesters(date(2026, 11, 28)) == \
+            ["2025-2026-1", "2025-2026-2", "2025-2026-3", "2026-2027-1"]
+        assert recent_semesters(date(2027, 4, 1)) == \
+            ["2025-2026-2", "2025-2026-3", "2026-2027-1", "2026-2027-2"]
+
 
 class TestCatalogCache:
     """缓存合并/存取/名字集."""
@@ -129,6 +152,18 @@ class TestCatalogCache:
                  catalog["semesters"][SEMESTER]["courses"]]
         assert names == ["核电子学", "线性代数"]
         assert catalog["semesters"][SEMESTER]["fetched"] == 3
+
+    def test_merge_is_additive(self):
+        """增加式维护: 重拉同名学期不删除既有课程条目 (2026-11-28)."""
+        catalog = {"semesters": {}}
+        merge_semester(catalog, SEMESTER, self.ROWS)
+        merge_semester(catalog, SEMESTER, [
+            {"dept": "物理系", "code": "3", "seq": "01",
+             "name": "大学物理", "credits": "4"}])
+        names = [row["name"] for row in
+                 catalog["semesters"][SEMESTER]["courses"]]
+        assert names == ["核电子学", "线性代数", "大学物理"]
+        assert catalog["semesters"][SEMESTER]["fetched"] == 1
 
     def test_roundtrip_and_name_set(self, tmp_path):
         """存取往返; 名字集 NFKC 归一 (全角括号互认)."""

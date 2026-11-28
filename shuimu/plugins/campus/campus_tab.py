@@ -189,8 +189,9 @@ class CampusTab(QWidget):
         catalog_row = QHBoxLayout()
         self.catalog_refresh_button = QPushButton("刷新课程名录")
         self.catalog_refresh_button.setToolTip(
-            "从信息门户拉取全校开课名录(当前学期, 约需几分钟);\n"
-            "云盘浏览据此把未建课程的目录识别出来")
+            "从信息门户拉取最近一组可用学期(秋冬春夏中最近的几个,"
+            "约需几分钟)的全校开课名录;\n"
+            "云盘浏览据此把未建课程的目录识别出来; 名录只增不减")
         self.catalog_refresh_button.clicked.connect(self._catalog_refresh)
         catalog_row.addWidget(self.catalog_refresh_button)
         catalog_row.addStretch(1)

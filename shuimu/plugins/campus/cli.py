@@ -45,7 +45,8 @@ def build_campus_subcommands(sub) -> None:
         help="拉取全校开课名录入缓存(云盘目录识别用, 需校园登录)")
     p_catalog.add_argument(
         "--semester", metavar="CODE", action="append", default=None,
-        help="学期代码 YYYY-YYYY-[123], 可重复; 缺省当前学期")
+        help="学期代码 YYYY-YYYY-[123], 可重复; 缺省拉最近一组"
+             "可用学期(当前+往前共 4 个, 清档的自动跳过)")
 
 
 def run_campus_command(ctl: Controller, args) -> int:

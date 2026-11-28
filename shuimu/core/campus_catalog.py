@@ -159,6 +159,33 @@ def current_semester_code(today: date = None) -> str:
     return f"{day.year - 1}-{day.year}-2"
 
 
+def previous_semester(semester: str) -> str:
+    """上一学期代码: -2 -> -1, -3 -> -2, -1 -> 上一学年 -3."""
+    match = _SEMESTER_RE.match((semester or "").strip())
+    if match is None:
+        raise CatalogError(f"学期代码形态应为 YYYY-YYYY-[123]: {semester}")
+    start, _end, term = match.group(0).split("-")
+    year = int(start)
+    if term == "1":
+        return f"{year - 1}-{year}-3"
+    return f"{year}-{year + 1}-{int(term) - 1}"
+
+
+def recent_semesters(today: date = None, count: int = 4) -> list:
+    """最近 count 个学期代码 (含当前, 时间升序).
+
+    缺省 4 个 = 当前学期 + 往前 3 个, 恰好覆盖 "最近一组可用的
+    秋/春/夏" (服务端只保留约一年, 更早的学期拉到空结果由动作层
+    跳过, 2026-11-28 实测往年秋季已清档).
+    """
+    code = current_semester_code(today)
+    codes = [code]
+    for _index in range(count - 1):
+        code = previous_semester(code)
+        codes.append(code)
+    return list(reversed(codes))
+
+
 def load_catalog(path: str):
     """读缓存; 缺失/损坏返回 None (宽容, 识别功能退化为本地课程)."""
     try:
@@ -176,14 +203,16 @@ def save_catalog(path: str, catalog: dict) -> None:
 
 
 def merge_semester(catalog: dict, semester: str, rows: list) -> dict:
-    """把一个学期的课程行按课程名去重后并入缓存 (原地).
+    """把一个学期的课程行按课程名去重后并入缓存 (增量式, 原地).
 
-    同名课 (多个课序号) 保留首行; 重复刷新整体替换该学期段.
+    同名课 (多个课序号) 保留首行; **增加式维护** (2026-11-28 用户
+    指定): 重复刷新时已在缓存中的课程名保留原条目, 不因新学期
+    不再开课而删除; fetched 记本次拉取的原始条数.
     """
     courses = catalog.setdefault("semesters", {}).setdefault(semester, {})
     seen = set()
     unique = []
-    for row in rows:
+    for row in list(courses.get("courses") or []) + list(rows):
         key = nfkc_name(row.get("name"))
         if not key or key in seen:
             continue

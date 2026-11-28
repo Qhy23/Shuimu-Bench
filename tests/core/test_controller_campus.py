@@ -10,7 +10,10 @@ from shuimu.core.campus import (
     ROAM_FORM_URL,
     XSRF_URL,
 )
-from shuimu.core.campus_catalog import load_catalog
+from shuimu.core.campus_catalog import (
+    load_catalog,
+    recent_semesters,
+)
 from shuimu.core.campus_net import MemoryTransport, TransportError
 from tests.core.test_campus import (
     CALLBACK_URL,
@@ -27,6 +30,7 @@ from tests.core.test_campus_catalog import (
     ROWS_PAGE1,
     ROWS_PAGE2,
     catalog_html,
+    page_url,
 )
 
 USERNAME = "20231234567"
@@ -230,14 +234,41 @@ class TestCampusCatalogActions:
         session = controller._campus_store().load()
         assert session.get("saved_at")
 
-    def test_refresh_default_current_semester(self, ctl_campus):
-        """缺省学期: 当前学期 (monkeypatch 决定性)."""
+    def _empty_page_routes(self, transport, semester):
+        """清档学期路由: 表头在, 数据 0 行, 分页 共 0 页."""
+        transport.add(
+            "GET", page_url(semester),
+            content=catalog_html([]).encode("gbk"))
+
+    def test_refresh_default_recent_group(self, ctl_campus):
+        """缺省: 最近一组可用学期 (当前+往前共 4 个), 清档的跳过."""
+        controller, transport = ctl_campus
+        self._login_session(controller)
+        codes = recent_semesters()   # 与动作同源, 测试期决定性
+        for code in codes[:-1]:
+            self._empty_page_routes(transport, code)
+        self._catalog_routes(transport)          # 当前学期有数据
+        result = controller.campus_catalog_refresh()
+        assert result.ok, result.message
+        catalog = load_catalog(controller._course_catalog_path())
+        assert list(catalog["semesters"]) == [codes[-1]]
+        assert result.detail["skipped_empty"] == codes[:-1]
+        assert "无数据跳过" in result.message
+
+    def test_refresh_explicit_empty_skipped(self, ctl_campus):
+        """显式指定清档学期: 跳过不落缓存, 既有其他学期保留."""
         controller, transport = ctl_campus
         self._login_session(controller)
         self._catalog_routes(transport)
-        controller.campus_catalog_refresh()
+        assert controller.campus_catalog_refresh(
+            semesters=["2026-2027-1"]).ok
+        self._empty_page_routes(transport, "2025-2026-1")
+        result = controller.campus_catalog_refresh(
+            semesters=["2025-2026-1"])
+        assert result.ok
+        assert result.detail["skipped_empty"] == ["2025-2026-1"]
         catalog = load_catalog(controller._course_catalog_path())
-        assert "2026-2027-1" in catalog["semesters"]
+        assert list(catalog["semesters"]) == ["2026-2027-1"]
 
     def test_refresh_invalid_semester(self, ctl_campus):
         """学期代码形态错: 失败且零请求."""

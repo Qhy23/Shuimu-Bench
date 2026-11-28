@@ -222,16 +222,19 @@ class CampusActions:
                                on_page=None) -> ActionResult:
         """拉取全校开课名录并入缓存, 留痕 action=catalog_import.
 
-        semesters 为学期代码列表 (YYYY-YYYY-[123]), 缺省取当前学期;
+        semesters 为学期代码列表 (YYYY-YYYY-[123]), 缺省取最近一组
+        可用学期 (当前 + 往前共 4 个, 覆盖最近的秋/春/夏; 服务端
+        已清档或未发布的学期拉到空结果自动跳过, 2026-11-28 实测
+        保留窗口约一年); 显式指定时空结果同样跳过不落缓存.
         重复刷新整体替换该学期段 (按课程名去重存储). on_page(学期,
-        当前页, 总页数) 每页回调 (GUI 进度用). 拉取走 campus 插件的
-        显式授权联网, 读取纯本地 (核心零网络不破).
+        当前页, 总页数) 每页回调 (GUI 进度用). 拉取走 campus 插件
+        的显式授权联网, 读取纯本地 (核心零网络不破).
         """
         gate = self._campus_gate()
         if gate is not None:
             return gate
-        wanted = [str(item).strip() for item in (semesters or
-                   [campus_catalog.current_semester_code()])]
+        wanted = [str(item).strip() for item in semesters] if semesters \
+            else campus_catalog.recent_semesters()
         wanted = [item for item in wanted if item]
         bad = [item for item in wanted
                if not campus_catalog.valid_semester(item)]
@@ -249,7 +252,8 @@ class CampusActions:
         client = CatalogClient(self._campus_transport_factory(), jar)
         catalog = campus_catalog.load_catalog(self._course_catalog_path()) \
             or {"semesters": {}}
-        detail = {"semesters": {}, "path": self._course_catalog_path()}
+        detail = {"semesters": {}, "skipped_empty": [],
+                  "path": self._course_catalog_path()}
         try:
             for semester in wanted:
                 rows, stats = client.fetch_semester(
@@ -257,6 +261,10 @@ class CampusActions:
                     on_page=(lambda page, pages, sem=semester:
                              on_page(sem, page, pages))
                     if on_page is not None else None)
+                if not rows:
+                    # 服务端无数据 (往年清档/未发布): 跳过, 既有缓存段保留
+                    detail["skipped_empty"].append(semester)
+                    continue
                 campus_catalog.merge_semester(catalog, semester, rows)
                 detail["semesters"][semester] = {
                     "fetched": len(rows), "pages": stats.get("pages", 0),
@@ -283,5 +291,9 @@ class CampusActions:
                                    detail=detail)
         parts = ", ".join(
             f"{name} {item['courses']} 门"
-            for name, item in detail["semesters"].items())
-        return ActionResult(True, f"课程名录已更新: {parts}", detail)
+            for name, item in detail["semesters"].items()) or "无新数据"
+        message = f"课程名录已更新: {parts}"
+        if detail["skipped_empty"]:
+            message += ("(无数据跳过: "
+                        + ", ".join(detail["skipped_empty"]) + ")")
+        return ActionResult(True, message, detail)
