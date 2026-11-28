@@ -121,6 +121,33 @@ class TestParseShareUrl:
             parse_share_url("  ")
 
 
+class TestShareRefUrl:
+    """规范链接 url property (留痕用, 2026-11-28)."""
+
+    def test_url_root_equals_root_url(self):
+        """根: url 无 ?p=, 与 root_url 一致."""
+        ref = parse_share_url(SHARE_URL)
+        assert ref.url == SHARE_URL
+        assert ref.url == ref.root_url
+
+    def test_url_subdir_form(self):
+        """子目录: url 为 subdir_url 形态(含 ?p=)."""
+        ref = parse_share_url(f"{SHARE_URL}?p=%2F%E7%B1%BB%E5%88%ABA%2F")
+        assert ref.url == subdir_url(TOKEN, "/类别A/")
+        assert "?p=" in ref.url
+
+    def test_url_round_trip_stable(self):
+        """规范 url 再解析往返不变(锁定传参安全)."""
+        canonical = subdir_url(TOKEN, "/a/b/")
+        assert parse_share_url(canonical).url == canonical
+
+    def test_url_explicit_root_param(self):
+        """?p=%2F 显式根: 归一为根, url 无 ?p=."""
+        ref = parse_share_url(f"{SHARE_URL}?p=%2F")
+        assert ref.path == "/"
+        assert ref.url == SHARE_URL
+
+
 class TestNormalizeDirPath:
     """目录路径规范化."""
 

@@ -6,7 +6,7 @@ import pytest
 
 from shuimu.core.campus_net import MemoryTransport, TransportError
 from shuimu.core.campus_catalog import merge_semester, save_catalog
-from shuimu.core.cloud import file_download_url
+from shuimu.core.cloud import file_download_url, subdir_url
 from tests.core.controllers import make_isolated_controller
 from tests.core.test_cloud import (
     CLOUD_ORIGIN,
@@ -161,6 +161,47 @@ class TestCloudBrowse:
         assert result.detail["state"] == "cloud_error"
         assert "不存在或已过期" in result.message
 
+    def test_browse_subdir_scopes_scan(self, ctl_cloud):
+        """?p= 链接: 只扫子树(根 dirents 未注册, 被请求即 AssertionError),
+        detail 带 path/url, unmatched 含扫描根本身."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        seed_courses(controller)
+        add_share_page(transport, title="多课程资料库")
+        add_dirents(transport,
+                    [dir_row("核仪器原理", parent="/专业核心课程/"),
+                     dir_row("无关目录", parent="/专业核心课程/")],
+                    path="/专业核心课程/")
+        add_dirents(transport, [], path="/专业核心课程/无关目录/")
+        result = controller.cloud_browse(
+            subdir_url(TOKEN, "/专业核心课程/"))
+        assert result.ok
+        assert [m["path"] for m in result.detail["mounts"]] == \
+            ["/专业核心课程/核仪器原理/"]
+        assert result.detail["unmatched"] == \
+            ["/专业核心课程/", "/专业核心课程/无关目录/"]
+        assert result.detail["path"] == "/专业核心课程/"
+        assert result.detail["url"] == subdir_url(TOKEN, "/专业核心课程/")
+        assert "?p=" in result.detail["url"]
+
+    def test_browse_subdir_root_matched_zero_dirents(self, ctl_cloud):
+        """扫描根本身命中课程: 零 dirents 请求即完成浏览."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        course_id = controller.storage.add_course("专业核心课程")
+        add_share_page(transport, title="多课程资料库")
+        result = controller.cloud_browse(
+            subdir_url(TOKEN, "/专业核心课程/"))
+        assert result.ok
+        assert result.detail["mounts"] == \
+            [{"path": "/专业核心课程/", "name": "专业核心课程",
+              "url": subdir_url(TOKEN, "/专业核心课程/"),
+              "course_id": course_id,
+              "course_name": "专业核心课程"}]
+        assert result.detail["unmatched"] == []
+        assert all("dirents" not in url
+                   for _m, url, _b, _h in transport.requests)
+
 
 class TestCloudMount:
     """挂载(登记 + 留痕)."""
@@ -185,6 +226,26 @@ class TestCloudMount:
         assert params["url"] == SHARE_URL
         detail = json.loads(ops[0]["detail"])
         assert detail["mounted"][0]["dir"] == "核仪器原理"
+
+    def test_mount_subdir_traces_canonical_url(self, ctl_cloud):
+        """?p= 链接挂载: 留痕 url 记含 ?p= 的规范链接, 资源为子目录链接."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        course_id = seed_courses(controller)
+        add_share_page(transport, title="多课程资料库")
+        add_dirents(transport,
+                    [dir_row("核仪器原理", parent="/专业核心课程/")],
+                    path="/专业核心课程/")
+        result = controller.cloud_mount(
+            subdir_url(TOKEN, "/专业核心课程/"))
+        assert result.ok
+        resources = controller.storage.list_resources(course_id)
+        assert resources[0]["path_or_url"] == \
+            subdir_url(TOKEN, "/专业核心课程/核仪器原理/")
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_mount"]
+        assert json.loads(ops[0]["params"])["url"] == \
+            subdir_url(TOKEN, "/专业核心课程/")
 
     def test_mount_twice_idempotent(self, ctl_cloud):
         """重复挂载: 第二次全部 skipped, 不重复登记."""
@@ -271,6 +332,27 @@ class TestCloudMountOne:
         ops = [row for row in controller.storage.list_operations()
                if row["action"] == "cloud_mount"]
         assert len(ops) == 2  # 两次成功留痕, 失败不留
+
+    def test_mount_one_with_subdir_url(self, ctl_cloud):
+        """?p= 链接单挂载: 扫描根为容器子目录, 子树内 path 定位成功,
+        留痕 url 含 ?p=."""
+        controller, transport, _ = ctl_cloud
+        enable_cloud(controller)
+        id_a = controller.storage.add_course("课程A资料")
+        add_share_page(transport, title="容器库")
+        add_dirents(transport,
+                    [dir_row("课程A资料", parent="/资料/")],
+                    path="/资料/")
+        result = controller.cloud_mount_one(
+            subdir_url(TOKEN, "/资料/"), "/资料/课程A资料/")
+        assert result.ok
+        assert "课程A资料 -> 课程A资料" in result.message
+        assert len(controller.storage.list_resources(id_a)) == 1
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_mount"]
+        params = json.loads(ops[0]["params"])
+        assert params["single"] == "/资料/课程A资料/"
+        assert params["url"] == subdir_url(TOKEN, "/资料/")
 
 
 class TestCloudMountOneManual:
@@ -412,6 +494,29 @@ class TestCloudDownload:
                                            out_dir=str(custom))
         assert result.ok
         assert (custom / "讲义.txt").exists()
+
+    def test_download_subdir_root_itself(self, ctl_cloud):
+        """?p= 链接下载扫描根本身: 根目录名命中课程即整树落盘,
+        留痕 url 含 ?p= (根 dirents 未注册, 被请求即 AssertionError)."""
+        controller, transport, tmp_path = ctl_cloud
+        enable_cloud(controller)
+        add_share_page(transport, title="单课库")
+        add_dirents(transport,
+                    [_file_row("讲义.txt", "/课程A资料/")],
+                    path="/课程A资料/")
+        _add_download_routes(transport, {"/课程A资料/讲义.txt": b"x"})
+        target = tmp_path / "real-sub"
+        target.mkdir(exist_ok=True)
+        controller.storage.add_course("课程A资料", str(target))
+        result = controller.cloud_download(
+            subdir_url(TOKEN, "/课程A资料/"), "/课程A资料/")
+        assert result.ok
+        assert (target / "讲义.txt").read_bytes() == b"x"
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "cloud_download"]
+        params = json.loads(ops[0]["params"])
+        assert params["url"] == subdir_url(TOKEN, "/课程A资料/")
+        assert params["path"] == "/课程A资料/"
 
     def test_download_unmatched_path_fails(self, ctl_cloud):
         """未匹配路径失败且零落盘零留痕."""

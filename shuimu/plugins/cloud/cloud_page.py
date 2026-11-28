@@ -53,6 +53,15 @@ def _parent_path(path: str):
     return "/" + "/".join(segments[:-1]) + "/"
 
 
+def _share_label_text(detail: dict) -> str:
+    """标题文案: «分享名», 子目录扫描(?p=)时附范围提示."""
+    title = detail.get("share") or "云盘资料库"
+    scope = detail.get("path")
+    if scope and scope != "/":
+        return f"«{title}» 范围: {scope}"
+    return f"«{title}»"
+
+
 class CloudPage(QWidget):
     """中栏云盘页: 两态(未启用/主视图) + 浏览/挂载."""
 
@@ -95,7 +104,8 @@ class CloudPage(QWidget):
         top = QHBoxLayout()
         self.url_edit = QLineEdit()
         self.url_edit.setPlaceholderText(
-            "粘贴云盘分享链接, 如 https://cloud.tsinghua.edu.cn/d/<分享id>/")
+            "粘贴云盘分享链接(支持 ?p= 子目录), 如 "
+            "https://cloud.tsinghua.edu.cn/d/<分享id>/")
         top.addWidget(self.url_edit, 1)
         self.browse_button = QPushButton("浏览")
         self.browse_button.clicked.connect(self._browse)
@@ -365,8 +375,7 @@ class CloudPage(QWidget):
         的课程名录缓存, 无名录时退化为两态) / 未匹配(容器与普通目录).
         层级由目录路径重建 (路径 -> 父链全部在遍历结果中).
         """
-        title = detail.get("share") or "云盘资料库"
-        self.share_label.setText(f"«{title}»")
+        self.share_label.setText(_share_label_text(detail))
         mounts = list(detail.get("mounts") or [])
         recognized = list(detail.get("recognized") or [])
         unmatched = list(detail.get("unmatched") or [])

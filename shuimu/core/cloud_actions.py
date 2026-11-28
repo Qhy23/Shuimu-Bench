@@ -54,7 +54,7 @@ class CloudActions:
             return ActionResult(False, str(exc))
         client = CloudClient(self._campus_transport_factory())
         try:
-            outcome = plan_share(self.storage, client, ref.root_url,
+            outcome = plan_share(self.storage, client, ref.url,
                                  clamp_depth(max_depth),
                                  on_progress=on_progress,
                                  catalog=self._catalog_names())
@@ -66,6 +66,8 @@ class CloudActions:
         detail = {
             "share": outcome.share_title,
             "token": outcome.share.token,
+            "path": outcome.share.path,
+            "url": outcome.share.url,
             "mounts": [{"path": m.path, "name": m.name, "url": m.url,
                         "course_id": m.course_id,
                         "course_name": m.course_name}
@@ -88,7 +90,7 @@ class CloudActions:
             return ActionResult(False, str(exc))
         client = CloudClient(self._campus_transport_factory())
         try:
-            outcome = mount_share(self.storage, client, ref.root_url,
+            outcome = mount_share(self.storage, client, ref.url,
                                   clamp_depth(max_depth),
                                   on_progress=on_progress)
         except TransportError as exc:
@@ -106,7 +108,7 @@ class CloudActions:
             "unmatched": list(outcome.unmatched),
         }
         self.storage.log_operation(
-            "cloud_mount", params={"url": outcome.share.root_url,
+            "cloud_mount", params={"url": outcome.share.url,
                                    "depth": clamp_depth(max_depth)},
             detail=detail)
         return ActionResult(True, outcome.summary(), detail)
@@ -131,7 +133,7 @@ class CloudActions:
             return ActionResult(False, str(exc))
         client = CloudClient(self._campus_transport_factory())
         try:
-            planned = plan_share(self.storage, client, ref.root_url,
+            planned = plan_share(self.storage, client, ref.url,
                                  clamp_depth(max_depth),
                                  catalog=self._catalog_names())
         except TransportError as exc:
@@ -172,7 +174,7 @@ class CloudActions:
                            for r in planned.recognized],
             "unmatched": list(planned.unmatched),
         }
-        params = {"url": planned.share.root_url,
+        params = {"url": planned.share.url,
                   "depth": clamp_depth(max_depth), "single": path}
         if course_id is not None:
             params["course_id"] = course_id
@@ -201,7 +203,7 @@ class CloudActions:
             return ActionResult(False, str(exc))
         client = CloudClient(self._campus_transport_factory())
         try:
-            planned = plan_share(self.storage, client, ref.root_url,
+            planned = plan_share(self.storage, client, ref.url,
                                  catalog=self._catalog_names())
         except TransportError as exc:
             return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
@@ -234,7 +236,7 @@ class CloudActions:
                   "out_dir": out_dir, **stats}
         self.storage.log_operation(
             "cloud_download",
-            params={"url": planned.share.root_url, "path": path},
+            params={"url": planned.share.url, "path": path},
             path_snapshot=out_dir, detail=detail)
         message = (f"已下载 {plan.name} 到 {out_dir}: "
                    f"{stats['files']} 个文件 {stats['folders']} 个文件夹")

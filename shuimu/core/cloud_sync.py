@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from shuimu.core.cloud import (
     MAX_WALK_DIRS,
     CloudClient,
+    CloudDirent,
     CloudError,
     normalize_dir_path,
     ShareRef,
@@ -121,6 +122,9 @@ def collect_candidates(client: CloudClient, token: str, root: str,
     - 命中课程名录 catalog (全校开课名录, 未建本地课程) -> 识别为
       课程, 同样不再下降;
     - 其余 -> 未匹配 (完整路径), 继续下降至 max_depth 层.
+    扫描根本身同样参与三态分类 (2026-11-28, ?p= 子目录链接): 名字取
+    路径末段合成 (dirents 只列子项), 命中即止不再下降, 未命中落入
+    队列继续; 根 "/" 无目录名, 不参与 (行为不变).
     目录总数超 MAX_WALK_DIRS 抛 CloudError.
 
     返回 (matched, recognized, unmatched): matched 为
@@ -132,7 +136,22 @@ def collect_candidates(client: CloudClient, token: str, root: str,
     recognized = []
     unmatched = []
     seen = 0
-    queue = [(normalize_dir_path(root), 1)]
+    root_path = normalize_dir_path(root)
+    root_name = root_path.rstrip("/").rsplit("/", 1)[-1]
+    if root_name:
+        seen += 1
+        if seen > MAX_WALK_DIRS:
+            raise CloudError("分享库目录过多, 请提高目录层级后再试")
+        if on_progress is not None:
+            on_progress(seen)
+        root_item = CloudDirent(name=root_name, path=root_path, is_dir=True)
+        course_id = match_course(root_name, local)
+        if course_id is not None:
+            return [(root_item, course_id)], [], []
+        if catalog and nfkc_name(root_name) in catalog:
+            return [], [root_item], []
+        unmatched.append(root_path)
+    queue = [(root_path, 1)]
     while queue:
         current, depth = queue.pop(0)
         for item in client.dirents(token, current):
@@ -163,6 +182,8 @@ def plan_share(storage, client: CloudClient, url: str,
 
     catalog 为课程名录名字集 (campus_catalog.catalog_name_set 产出,
     可 None): 命中而本地未建课的目录计入 outcome.recognized.
+    url 可含 ?p= 子目录 (2026-11-28): 扫描根为该子目录且本身参与
+    匹配, 根链接行为不变.
     """
     ref = parse_share_url(url)
     depth = clamp_depth(max_depth)

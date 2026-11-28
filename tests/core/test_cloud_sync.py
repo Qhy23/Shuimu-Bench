@@ -232,6 +232,69 @@ class TestCollectCandidates:
                            self.LOCAL, on_progress=seen.append)
         assert seen and seen[-1] == 2
 
+    def test_subdir_root_scans_subtree_only(self):
+        """?p= 子目录为扫描根: 只请求子树路由(根 dirents 未注册,
+        被请求即 AssertionError), 扫描根落 unmatched 首位."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        add_dirents(transport, [dir_row("课组一", parent="/专业课/")],
+                    path="/专业课/")
+        add_dirents(transport, [dir_row("核电子学",
+                                        parent="/专业课/课组一/")],
+                    path="/专业课/课组一/")
+        matched, _recognized, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/专业课/", 3, self.LOCAL)
+        assert [item.name for item, _cid in matched] == ["核电子学"]
+        assert unmatched == ["/专业课/", "/专业课/课组一/"]
+
+    def test_subdir_root_matched_not_descended(self):
+        """扫描根本身命中本地课程: 仅合成根项, 零 dirents 请求."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        matched, recognized, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/核电子学/", 3, self.LOCAL)
+        assert [(item.name, item.path, cid)
+                for item, cid in matched] == [("核电子学", "/核电子学/", 1)]
+        assert not recognized and not unmatched
+        assert not [req for req in transport.requests if "dirents" in req]
+
+    def test_subdir_root_recognized_not_descended(self):
+        """扫描根本身命中课程名录: recognized, 零 dirents 请求."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        matched, recognized, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/核医学仪器与方法/", 3,
+            self.LOCAL, catalog={"核医学仪器与方法"})
+        assert not matched and not unmatched
+        assert [(item.name, item.path)
+                for item in recognized] == [("核医学仪器与方法",
+                                             "/核医学仪器与方法/")]
+
+    def test_subdir_depth_counts_from_scan_root(self):
+        """深度从扫描根起算: max_depth=1 只到直接子项, 孙层零请求."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        add_dirents(transport, [dir_row("课组一", parent="/专业课/")],
+                    path="/专业课/")
+        # 故意不注册 /专业课/课组一/ 路由: 被请求即 AssertionError
+        _matched, _recognized, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/专业课/", 1, self.LOCAL)
+        assert unmatched == ["/专业课/", "/专业课/课组一/"]
+
+    def test_subdir_root_counts_progress(self):
+        """合成扫描根计入 on_progress 口径(根 + 子项数)."""
+        transport = MemoryTransport()
+        add_share_page(transport)
+        add_dirents(transport, [dir_row("一", parent="/专业课/"),
+                                dir_row("二", parent="/专业课/")],
+                    path="/专业课/")
+        add_dirents(transport, [], path="/专业课/一/")
+        add_dirents(transport, [], path="/专业课/二/")
+        seen = []
+        collect_candidates(self._client(transport), TOKEN, "/专业课/", 3,
+                           self.LOCAL, on_progress=seen.append)
+        assert seen and seen[-1] == 3
+
 
 class TestPlanShare:
     """浏览: 目录收集 + 课程匹配(零登记)."""
@@ -282,6 +345,28 @@ class TestPlanShare:
             with pytest.raises(CloudError, match="不是清华云盘"):
                 plan_share(storage, CloudClient(transport), "https://x/")
             assert not transport.requests
+        finally:
+            storage.close()
+
+    def test_plan_subdir_url_uses_scan_root(self, tmp_path):
+        """?p= 链接: 扫描根为该子目录(根 dirents 未注册, 被请求即
+        AssertionError), share 保真 path/url, 匹配来自子树."""
+        storage = Storage(str(tmp_path / "p.db"))
+        try:
+            seed_local(storage)
+            transport = MemoryTransport()
+            add_share_page(transport, title="多课程资料库")
+            add_dirents(transport,
+                        [dir_row("核仪器原理", parent="/专业核心课程/"),
+                         dir_row("决策方法论", parent="/专业核心课程/")],
+                        path="/专业核心课程/")
+            outcome = plan_share(storage, CloudClient(transport),
+                                 subdir_url(TOKEN, "/专业核心课程/"))
+            assert outcome.share.path == "/专业核心课程/"
+            assert outcome.share.url == subdir_url(TOKEN, "/专业核心课程/")
+            assert {m.name for m in outcome.mounts} == \
+                {"核仪器原理", "决策方法论"}
+            assert outcome.unmatched == ["/专业核心课程/"]
         finally:
             storage.close()
 

@@ -16,20 +16,23 @@ def build_cloud_subcommands(sub) -> None:
     p_browse = sub.add_parser(
         "cloud-browse",
         help="浏览云盘分享链接: 列目录并预览课程匹配(只读, 不登记)")
-    p_browse.add_argument("url", help="分享链接(.../d/<分享id>/)")
+    p_browse.add_argument(
+        "url", help="分享链接(.../d/<分享id>/, 支持 ?p= 子目录链接)")
     p_browse.add_argument("--depth", type=int, default=3,
                           help="目录遍历深度(1-3, 默认 3)")
 
     p_mount = sub.add_parser(
         "cloud-mount",
         help="挂载云盘分享库: 匹配目录登记为课程链接资源")
-    p_mount.add_argument("url", help="分享链接(.../d/<分享id>/)")
+    p_mount.add_argument(
+        "url", help="分享链接(.../d/<分享id>/, 支持 ?p= 子目录链接)")
     p_mount.add_argument("--depth", type=int, default=3,
                          help="目录遍历深度(1-3, 默认 3)")
     p_dl = sub.add_parser(
         "cloud-download",
         help="按结构下载分享库的一个目录到本地(默认课程真实文件目录)")
-    p_dl.add_argument("url", help="分享链接(.../d/<分享id>/)")
+    p_dl.add_argument(
+        "url", help="分享链接(.../d/<分享id>/, 支持 ?p= 子目录链接)")
     p_dl.add_argument("--path", required=True,
                       help="要下载的目录路径(cloud-browse 输出第一列)")
     p_dl.add_argument("--out", dest="out_dir", metavar="DIR",

@@ -51,6 +51,13 @@ class ShareRef:
         """分享根地址(留痕与展示用)."""
         return f"{CLOUD_ORIGIN}{SHARE_PAGE_PATH.format(token=self.token)}"
 
+    @property
+    def url(self) -> str:
+        """规范链接(含 ?p= 子目录; 根时等于 root_url, 留痕用)."""
+        if self.path == "/":
+            return self.root_url
+        return subdir_url(self.token, self.path)
+
 
 @dataclass
 class CloudDirent:

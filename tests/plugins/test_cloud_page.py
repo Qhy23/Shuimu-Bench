@@ -64,10 +64,12 @@ def find_row(tree, name):
 class FakeController:
     """CloudPage 依赖的 controller 替身(动作记录, 零网络)."""
 
-    def __init__(self, storage, status="ok", browse_ok=True):
+    def __init__(self, storage, status="ok", browse_ok=True,
+                 browse_detail=None):
         self.storage = storage
         self.record = make_record(status)
         self.browse_ok = browse_ok
+        self.browse_detail = browse_detail or BROWSE_DETAIL
         self.confirm = None
         self.plugins = SimpleNamespace(get=lambda _pid: self.record)
         self.browse_calls = []
@@ -87,7 +89,7 @@ class FakeController:
                                 {"state": "cloud_error"})
         return ActionResult(True, "资料库 «多课程资料库»: 2 个目录,"
                                   " 匹配到课程 1 个",
-                            dict(BROWSE_DETAIL))
+                            dict(self.browse_detail))
 
     def cloud_mount(self, url, max_depth=3):
         """挂载替身."""
@@ -513,5 +515,70 @@ class TestRecognizedRows:
             assert target.text(1) == "核医学仪器与方法"
             assert target.text(2) == "已挂载"
             assert emitted
+        finally:
+            storage.close()
+
+
+class TestSubdirScope:
+    """?p= 子目录扫描根的界面表现 (2026-11-28)."""
+
+    SUBDIR_URL = SHARE_URL + "?p=%2F%E4%B8%93%E4%B8%9A%E6%A0%B8%E5%BF%83%E8%AF%BE%E7%A8%8B%2F"
+
+    def _detail(self):
+        """扫描根为 /专业核心课程/ 的浏览明细(根未匹配落 unmatched)."""
+        return {
+            "share": "多课程资料库",
+            "token": "0123456789abcdef0123",
+            "path": "/专业核心课程/",
+            "url": TestSubdirScope.SUBDIR_URL,
+            "mounts": [{"path": "/专业核心课程/核仪器原理/",
+                        "name": "核仪器原理",
+                        "url": SHARE_URL + "?p=x", "course_id": 2,
+                        "course_name": "核仪器原理"}],
+            "recognized": [],
+            "unmatched": ["/专业核心课程/"],
+        }
+
+    def _browse(self, page):
+        """走一遍浏览填充表格."""
+        page.url_edit.setText(self.SUBDIR_URL)
+        page._browse()
+
+    def test_scope_hint_shown_for_subdir(self, qtbot, tmp_path):
+        """子目录扫描: 标题带 范围: 提示."""
+        page, _ctl, storage = make_page(qtbot, tmp_path,
+                                        browse_detail=self._detail())
+        self._browse(page)
+        try:
+            assert "范围: /专业核心课程/" in page.share_label.text()
+            assert "多课程资料库" in page.share_label.text()
+        finally:
+            storage.close()
+
+    def test_scope_hint_absent_for_root(self, qtbot, tmp_path):
+        """根扫描(默认 detail 无 path): 标题维持纯 «分享名»."""
+        page, _ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        try:
+            assert "范围" not in page.share_label.text()
+            assert page.share_label.text() == "«多课程资料库»"
+        finally:
+            storage.close()
+
+    def test_scan_root_as_top_vertex(self, qtbot, tmp_path):
+        """扫描根为树顶层真实行(未匹配容器), 匹配行嵌套其下."""
+        page, _ctl, storage = make_page(qtbot, tmp_path,
+                                        browse_detail=self._detail())
+        self._browse(page)
+        try:
+            tree = page.dir_tree
+            assert tree.topLevelItemCount() == 1
+            top = tree.topLevelItem(0)
+            assert top.text(0) == "专业核心课程"
+            assert top.data(0, _ROLE_PATH) == "/专业核心课程/"
+            assert top.data(0, _ROLE_COURSE) is None
+            matched = find_row(tree, "核仪器原理")
+            assert matched.parent() is top
+            assert matched.text(2) == "待挂载"
         finally:
             storage.close()
