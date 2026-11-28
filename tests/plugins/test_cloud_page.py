@@ -45,6 +45,22 @@ def make_record(status="ok"):
                            manifest=SimpleNamespace(name="清华云盘"))
 
 
+def iter_items(tree):
+    """递归遍历树的全部行 (含子行)."""
+    def walk(item):
+        yield item
+        for index in range(item.childCount()):
+            yield from walk(item.child(index))
+    for row in range(tree.topLevelItemCount()):
+        yield from walk(tree.topLevelItem(row))
+
+
+def find_row(tree, name):
+    """按首列文本取第一行."""
+    return next((item for item in iter_items(tree)
+                 if item.text(0) == name), None)
+
+
 class FakeController:
     """CloudPage 依赖的 controller 替身(动作记录, 零网络)."""
 
@@ -157,19 +173,28 @@ class TestActions:
         storage.close()
 
     def test_browse_fills_table(self, qtbot, tmp_path):
-        """浏览: 匹配表填充(三态), 挂载按钮可用."""
+        """浏览: 上栏结构树嵌套 + 下栏课程两类, 挂载按钮可用."""
         page, ctl, storage = make_page(qtbot, tmp_path)
         page.url_edit.setText(SHARE_URL)
         page.browse_button.click()
         assert ctl.browse_calls == [(SHARE_URL, 3)]
         tree = page.dir_tree
-        assert tree.topLevelItemCount() == 3
-        rows = {tree.topLevelItem(i).text(0): tree.topLevelItem(i)
-                for i in range(tree.topLevelItemCount())}
-        assert rows["核仪器原理"].text(1) == "核仪器原理"
-        assert rows["核仪器原理"].text(2) == "待挂载"
-        assert rows["核医学仪器与方法"].text(2) == "课程·未建"
-        assert rows["其他"].text(2) == "未匹配"
+        # 上栏: 顶层为容器目录 (含识别路径的占位祖先), 课程行嵌套其下
+        assert {tree.topLevelItem(i).text(0)
+                for i in range(tree.topLevelItemCount())} == \
+            {"专业核心课程", "专业课", "其他"}
+        matched = find_row(tree, "核仪器原理")
+        assert matched is not None
+        assert matched.parent() is not None
+        assert matched.parent().text(0) == "专业核心课程"
+        assert matched.text(1) == "核仪器原理"
+        assert matched.text(2) == "待挂载"
+        # 下栏: 匹配 + 识别 两行
+        names = {page.course_list.topLevelItem(i).text(0)
+                 for i in range(page.course_list.topLevelItemCount())}
+        assert names == {"核仪器原理", "核医学仪器与方法"}
+        assert find_row(page.course_list, "核医学仪器与方法").text(2) == \
+            "课程·未建"
         assert page.mount_button.isEnabled()
         storage.close()
 
@@ -191,7 +216,7 @@ class TestActions:
         storage.close()
 
     def test_mount_invokes_action_and_signals(self, qtbot, tmp_path):
-        """挂载: 调 controller, 发信号, 行状态变已挂载."""
+        """挂载: 调 controller, 发信号, 两栏行状态同步变已挂载."""
         page, ctl, storage = make_page(qtbot, tmp_path)
         page.url_edit.setText(SHARE_URL)
         page.browse_button.click()
@@ -202,11 +227,13 @@ class TestActions:
         assert ctl.mount_calls == [(SHARE_URL, 3)]
         assert fired == [True]
         assert messages and "新挂载 1" in messages[0]
-        rows = {page.dir_tree.topLevelItem(i).text(0):
-                page.dir_tree.topLevelItem(i)
-                for i in range(page.dir_tree.topLevelItemCount())}
-        assert rows["核仪器原理"].text(2) == "已挂载"
-        assert rows["其他"].text(2) == "未匹配"
+        assert find_row(page.dir_tree, "核仪器原理").text(2) == "已挂载"
+        assert find_row(page.course_list,
+                        "核仪器原理").text(2) == "已挂载"
+        # 容器行与未建课行不受整库挂载影响
+        assert find_row(page.dir_tree, "其他").text(2) == ""
+        assert find_row(page.course_list,
+                        "核医学仪器与方法").text(2) == "课程·未建"
         storage.close()
 
     def test_mount_without_browse_disabled(self, qtbot, tmp_path):
@@ -229,45 +256,43 @@ class TestMountOne:
         page, _ctl, storage = make_page(qtbot, tmp_path)
         self._browse(page)
         try:
-            items = {page.dir_tree.topLevelItem(i).text(0):
-                     page.dir_tree.topLevelItem(i)
-                     for i in range(page.dir_tree.topLevelItemCount())}
-            assert items["核仪器原理"].data(0, _ROLE_PATH) == \
+            matched = find_row(page.dir_tree, "核仪器原理")
+            assert matched.data(0, _ROLE_PATH) == \
                 "/专业核心课程/核仪器原理/"
-            assert items["其他"].data(0, _ROLE_PATH) == "/其他/"
+            container = find_row(page.dir_tree, "其他")
+            assert container.data(0, _ROLE_PATH) == "/其他/"
             # 未匹配行不带课程 role(手动挂载分支依据)
-            assert items["其他"].data(0, _ROLE_COURSE) is None
+            assert container.data(0, _ROLE_COURSE) is None
         finally:
             storage.close()
 
     def test_mount_row_updates_state(self, qtbot, tmp_path):
-        """单挂载该行: 只调单挂载动作, 行状态变已挂载, 发资源变更信号."""
+        """单挂载该行: 只调单挂载动作, 两栏行状态同步, 发资源变更信号."""
         page, ctl, storage = make_page(qtbot, tmp_path)
         self._browse(page)
         emitted = []
         page.resources_changed.connect(lambda: emitted.append(True))
-        target = None
-        for i in range(page.dir_tree.topLevelItemCount()):
-            item = page.dir_tree.topLevelItem(i)
-            if item.data(0, _ROLE_COURSE) is not None:
-                target = item
-                break
+        target = find_row(page.course_list, "核仪器原理")
         page._mount_row(target)
         try:
             assert ctl.mount_one_calls == \
                 [(SHARE_URL, "/专业核心课程/核仪器原理/", None)]
             assert not ctl.mount_calls            # 未动整库挂载
-            assert target.text(2) == "已挂载"
+            assert find_row(page.dir_tree,
+                            "核仪器原理").text(2) == "已挂载"
+            assert find_row(page.course_list,
+                            "核仪器原理").text(2) == "已挂载"
             assert emitted
         finally:
             storage.close()
 
     def test_context_menu_policy_enabled(self, qtbot, tmp_path):
-        """目录表启用自定义右键菜单."""
+        """两栏都启用自定义右键菜单."""
         page, _ctl, storage = make_page(qtbot, tmp_path)
         try:
-            assert page.dir_tree.contextMenuPolicy() == \
-                Qt.ContextMenuPolicy.CustomContextMenu
+            for widget in (page.dir_tree, page.course_list):
+                assert widget.contextMenuPolicy() == \
+                    Qt.ContextMenuPolicy.CustomContextMenu
         finally:
             storage.close()
 
@@ -298,13 +323,11 @@ class TestMountRowManual:
         page._browse()
 
     def _unmatched_item(self, page):
-        """取第一个未匹配行(有 path 无 course)."""
-        for i in range(page.dir_tree.topLevelItemCount()):
-            item = page.dir_tree.topLevelItem(i)
-            if item.data(0, _ROLE_PATH) is not None and \
-                    item.data(0, _ROLE_COURSE) is None:
-                return item
-        return None
+        """取未匹配容器行 其他 (上栏, 有 path 无 course/recognized)."""
+        item = find_row(page.dir_tree, "其他")
+        assert item.data(0, _ROLE_COURSE) is None
+        assert item.data(0, _ROLE_RECOGNIZED) is None
+        return item
 
     def test_manual_mount_with_picker(self, qtbot, tmp_path, monkeypatch):
         """选课程后调单挂载动作(带 course_id), 行回填课程与状态."""
@@ -341,7 +364,7 @@ class TestMountRowManual:
         page._mount_row_manual(target)
         try:
             assert not ctl.mount_one_calls
-            assert target.text(2) == "未匹配"
+            assert target.text(2) == ""    # 容器行状态列为空
         finally:
             storage.close()
 
@@ -396,9 +419,8 @@ class TestDownloadRow:
         page._browse()
 
     def _matched_item(self, page):
-        """取第一个匹配行(带 course role, 未匹配行也带 path 须排除)."""
-        for i in range(page.dir_tree.topLevelItemCount()):
-            item = page.dir_tree.topLevelItem(i)
+        """取第一个匹配行(下栏, 带 course role)."""
+        for item in iter_items(page.course_list):
             if item.data(0, _ROLE_COURSE) is not None:
                 return item
         return None
@@ -444,15 +466,14 @@ class TestRecognizedRows:
         page._browse()
 
     def _recognized_item(self, page):
-        """取识别行(带 recognized role)."""
-        for i in range(page.dir_tree.topLevelItemCount()):
-            item = page.dir_tree.topLevelItem(i)
+        """取识别行(下栏, 带 recognized role)."""
+        for item in iter_items(page.course_list):
             if item.data(0, _ROLE_RECOGNIZED):
                 return item
         return None
 
     def test_recognized_row_displayed(self, qtbot, tmp_path):
-        """识别行: 状态 课程·未建, 带路径 role."""
+        """识别行: 两栏都有, 状态 课程·未建, 上栏嵌套在路径下."""
         page, _ctl, storage = make_page(qtbot, tmp_path)
         self._browse(page)
         try:
@@ -463,11 +484,17 @@ class TestRecognizedRows:
             assert item.data(0, _ROLE_PATH) == \
                 "/专业课/课组一/核医学仪器与方法/"
             assert item.data(0, _ROLE_COURSE) is None
+            # 上栏: 嵌套在 专业课/课组一 之下
+            tree_row = find_row(page.dir_tree, "核医学仪器与方法")
+            assert tree_row is not None
+            assert tree_row.parent().text(0) == "课组一"
+            assert tree_row.parent().parent().text(0) == "专业课"
+            assert tree_row.text(2) == "课程·未建"
         finally:
             storage.close()
 
     def test_new_course_mount_flow(self, qtbot, tmp_path):
-        """新建课程并挂载: 建课动作 + 单挂载(新课程 id), 行回填."""
+        """新建课程并挂载: 建课动作 + 单挂载(新课程 id), 两栏行回填."""
         page, ctl, storage = make_page(qtbot, tmp_path)
         self._browse(page)
         target = self._recognized_item(page)
@@ -481,6 +508,8 @@ class TestRecognizedRows:
             assert ctl.mount_one_calls == [
                 (SHARE_URL, "/专业课/课组一/核医学仪器与方法/",
                  course_id)]
+            assert find_row(page.dir_tree,
+                            "核医学仪器与方法").text(2) == "已挂载"
             assert target.text(1) == "核医学仪器与方法"
             assert target.text(2) == "已挂载"
             assert emitted

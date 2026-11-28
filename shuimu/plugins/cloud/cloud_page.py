@@ -3,6 +3,10 @@
 清华云盘分享链接免登录(公开分享): 粘贴链接 -> 浏览目录树并按课程名
 自动匹配 -> 一键把匹配目录登记为课程链接资源. 数据全部经
 controller.cloud_* 动作; 浏览只读不留痕, 挂载登记并留痕.
+
+主视图上下两栏 (2026-11-28): 上栏 = 整盘目录结构树 (仅目录, 到课程
+层为止, 层级由路径重建); 下栏 = 匹配到的课程 (本地匹配 待挂载 +
+名录识别 课程·未建). 两栏行经 path 登记联动, 挂载/下载状态同步刷新.
 """
 
 from PySide6.QtCore import Qt, Signal
@@ -16,6 +20,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
+    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -35,6 +40,19 @@ _ROLE_COURSE = Qt.ItemDataRole.UserRole + 1
 _ROLE_RECOGNIZED = Qt.ItemDataRole.UserRole + 2
 
 
+def _last_segment(path: str) -> str:
+    """路径末段目录名: /专业核心课程/核仪器原理/ -> 核仪器原理."""
+    return path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _parent_path(path: str):
+    """父路径: /a/b/ -> /a/; /a/ -> None (顶层)."""
+    segments = [seg for seg in path.split("/") if seg]
+    if len(segments) <= 1:
+        return None
+    return "/" + "/".join(segments[:-1]) + "/"
+
+
 class CloudPage(QWidget):
     """中栏云盘页: 两态(未启用/主视图) + 浏览/挂载."""
 
@@ -45,6 +63,7 @@ class CloudPage(QWidget):
         super().__init__(parent)
         self._ctl = ctl
         self._browse_url = ""          # 最近浏览成功的规范链接
+        self._row_items = {}           # path -> [两栏中的行], 状态联动用
         self.stack = build_stack(self)
         self._build_disabled_page()
         self._build_main_page()
@@ -99,17 +118,30 @@ class CloudPage(QWidget):
         self.hint_label.setWordWrap(True)
         column.addWidget(self.hint_label)
 
+        # 上下两栏 (2026-11-28): 上=整盘结构树, 下=匹配到的课程
+        splitter = QSplitter(Qt.Orientation.Vertical)
         self.dir_tree = QTreeWidget()
         self.dir_tree.setHeaderLabels(["目录", "匹配课程", "状态"])
         self.dir_tree.setColumnWidth(0, 260)
         self.dir_tree.header().setSectionResizeMode(
             2, QHeaderView.ResizeMode.ResizeToContents)
-        # 行右键单独挂载(2026-11-24 todo#5): 整库挂载按钮之外的细粒度入口
-        self.dir_tree.setContextMenuPolicy(
-            Qt.ContextMenuPolicy.CustomContextMenu)
-        self.dir_tree.customContextMenuRequested.connect(
-            self._row_context_menu)
-        column.addWidget(self.dir_tree, 1)
+        splitter.addWidget(self.dir_tree)
+        self.course_list = QTreeWidget()
+        self.course_list.setHeaderLabels(["目录", "匹配课程", "状态"])
+        self.course_list.setColumnWidth(0, 260)
+        self.course_list.header().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents)
+        splitter.addWidget(self.course_list)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([420, 160])
+        column.addWidget(splitter, 1)
+        # 行右键单独挂载/下载/建课 (两栏同一套菜单逻辑)
+        for widget in (self.dir_tree, self.course_list):
+            widget.setContextMenuPolicy(
+                Qt.ContextMenuPolicy.CustomContextMenu)
+            widget.customContextMenuRequested.connect(
+                lambda pos, view=widget: self._row_context_menu(view, pos))
         self.stack.addWidget(page)
 
     # ---- 状态机 ----
@@ -174,18 +206,24 @@ class CloudPage(QWidget):
             self.hint_label.setText(result.message)
             return
         self.hint_label.setText(result.message)
-        mounted = {item["dir"] for item in result.detail.get("mounted") or []}
-        skipped = {name for _c, name in result.detail.get("skipped") or []}
-        for row in range(self.dir_tree.topLevelItemCount()):
-            item = self.dir_tree.topLevelItem(row)
-            name = item.text(0)
-            if name in mounted or name in skipped:
-                item.setText(2, "已挂载")
+        # 整库挂载处理全部匹配目录 -> 全部匹配行 (两栏) 置已挂载
+        for rows in self._row_items.values():
+            for item in rows:
+                if item.data(0, _ROLE_COURSE) is not None:
+                    item.setText(2, "已挂载")
         self.resources_changed.emit()
 
-    def _row_context_menu(self, pos) -> None:
-        """目录行右键: 匹配行可单挂载/下载, 其余可手动/新建课程挂载."""
-        item = self.dir_tree.itemAt(pos)
+    def _set_row_state(self, item, state: str, course: str = "") -> None:
+        """更新该行状态并同步两栏中的孪生行 (按 path 登记)."""
+        path = item.data(0, _ROLE_PATH)
+        for row in self._row_items.get(path, []):
+            row.setText(2, state)
+            if course:
+                row.setText(1, course)
+
+    def _row_context_menu(self, widget, pos) -> None:
+        """行右键: 匹配行可单挂载/下载, 其余可手动/新建课程挂载."""
+        item = widget.itemAt(pos)
         if item is None or item.data(0, _ROLE_PATH) is None:
             return
         menu = QMenu(self)
@@ -207,7 +245,7 @@ class CloudPage(QWidget):
             manual = menu.addAction("挂载到课程...")
             manual.setToolTip("把该目录登记为指定课程的链接资源")
             manual.triggered.connect(lambda: self._mount_row_manual(item))
-        menu.exec(self.dir_tree.viewport().mapToGlobal(pos))
+        menu.exec(widget.viewport().mapToGlobal(pos))
 
     def _mount_row_new_course(self, item) -> None:
         """识别为课程的目录: 以目录名建课并挂载 (2026-11-28).
@@ -237,8 +275,7 @@ class CloudPage(QWidget):
         self.status_message.emit(mount.message)
         self.hint_label.setText(mount.message)
         if mount.ok:
-            item.setText(1, name)
-            item.setText(2, "已挂载")
+            self._set_row_state(item, "已挂载", name)
             self.resources_changed.emit()
         else:
             warn(self, "挂载失败", mount.message)
@@ -265,8 +302,7 @@ class CloudPage(QWidget):
         self.status_message.emit(result.message)
         self.hint_label.setText(result.message)
         if result.ok:
-            item.setText(1, name)
-            item.setText(2, "已挂载")
+            self._set_row_state(item, "已挂载", name)
             self.resources_changed.emit()
 
     def _mount_row(self, item) -> None:
@@ -280,7 +316,7 @@ class CloudPage(QWidget):
         self.status_message.emit(result.message)
         self.hint_label.setText(result.message)
         if result.ok:
-            item.setText(2, "已挂载")
+            self._set_row_state(item, "已挂载")
             self.resources_changed.emit()
 
     def _download_row(self, item) -> None:
@@ -309,7 +345,7 @@ class CloudPage(QWidget):
         self._set_busy(False)
         self.status_message.emit(result.message)
         if result.ok:
-            item.setText(2, "已下载")
+            self._set_row_state(item, "已下载")
         if not result.ok:
             warn(self, "下载失败", result.message)
 
@@ -323,35 +359,74 @@ class CloudPage(QWidget):
             QApplication.processEvents()
 
     def _fill_plans(self, detail: dict) -> None:
-        """浏览结果填充: 匹配/识别为课程(未建)/未匹配 三态.
+        """浏览结果填充两栏: 上=整盘结构树, 下=匹配到的课程.
 
-        识别依赖课程名录缓存 (campus 页签刷新生成); 无名录时
-        recognized 为空, 表现为匹配/未匹配两态.
+        三态: 匹配(待挂载) / 课程·未建(名录识别, 依赖 campus 页签刷新
+        的课程名录缓存, 无名录时退化为两态) / 未匹配(容器与普通目录).
+        层级由目录路径重建 (路径 -> 父链全部在遍历结果中).
         """
         title = detail.get("share") or "云盘资料库"
         self.share_label.setText(f"«{title}»")
         mounts = list(detail.get("mounts") or [])
         recognized = list(detail.get("recognized") or [])
         unmatched = list(detail.get("unmatched") or [])
-        rows = ([(m, m["name"], "待挂载", m["path"], False)
-                 for m in mounts]
-                + [(None, r["name"], "课程·未建", r["path"], True)
-                   for r in recognized]
-                + [(None, path.strip("/"), "未匹配", path, False)
-                   for path in unmatched])
-        rows.sort(key=lambda row: row[1])
+        entries = {}   # path -> (名称, 课程, 状态, course_id)
+        for m in mounts:
+            entries[m["path"]] = (m["name"], m["course_name"], "待挂载",
+                                  m.get("course_id"))
+        for r in recognized:
+            entries[r["path"]] = (r["name"], "", "课程·未建", None)
+        for path in unmatched:
+            entries.setdefault(path, (_last_segment(path), "", "", None))
         self.dir_tree.clear()
-        for mount, label, state, path, is_recognized in rows:
-            course_name = mount["course_name"] if mount else ""
-            item = QTreeWidgetItem([label, course_name, state])
-            # 行定位: path 目录路径(手动挂载/单挂载/下载共用)
+        self.course_list.clear()
+        self._row_items = {}
+
+        def decorate(item, path):
+            """行角色与登记 (两栏共用)."""
+            name, course, state, course_id = entries[path]
+            item.setText(0, name)
+            item.setText(1, course)
+            item.setText(2, state)
             item.setData(0, _ROLE_PATH, path)
-            if mount is not None:
-                # 匹配行: course_id 取下载默认落点
-                item.setData(0, _ROLE_COURSE, mount.get("course_id"))
+            if state == "待挂载":
+                item.setData(0, _ROLE_COURSE, course_id)
             else:
                 item.setForeground(1, Qt.GlobalColor.gray)
-                if is_recognized:
+                if state == "课程·未建":
                     item.setData(0, _ROLE_RECOGNIZED, True)
-            self.dir_tree.addTopLevelItem(item)
+            self._row_items.setdefault(path, []).append(item)
+            return item
+
+        nodes = {}
+
+        def item_for(path):
+            """取/建该路径的树行 (父链递归建; 缺席祖先补占位容器行)."""
+            if path in nodes:
+                return nodes[path]
+            item = QTreeWidgetItem()
+            nodes[path] = item
+            if path in entries:
+                decorate(item, path)
+            else:
+                item.setText(0, _last_segment(path))
+                item.setData(0, _ROLE_PATH, path)
+                self._row_items.setdefault(path, []).append(item)
+            parent_path = _parent_path(path)
+            if parent_path is None:
+                self.dir_tree.addTopLevelItem(item)
+            else:
+                item_for(parent_path).addChild(item)
+            return nodes[path]
+
+        # 按路径序建树 (兄弟按名有序); 课程级目录同时进下栏
+        courses = []
+        for path in sorted(entries):
+            item_for(path)
+            if entries[path][2] in ("待挂载", "课程·未建"):
+                courses.append((entries[path][0], path))
+        for _name, path in sorted(courses):
+            decorate(QTreeWidgetItem(
+                self.course_list.invisibleRootItem()), path)
+        self.dir_tree.expandAll()
         self.mount_button.setEnabled(bool(mounts))
