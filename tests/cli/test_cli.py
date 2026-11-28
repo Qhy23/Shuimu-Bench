@@ -709,6 +709,9 @@ def campus_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "shuimu.core.controller.default_campus_fingerprint_path",
         lambda: str(tmp_path / "campus-fingerprint"))
+    monkeypatch.setattr(
+        "shuimu.core.campus_actions.default_course_catalog_path",
+        lambda: str(tmp_path / "course-catalog.yaml"))
     monkeypatch.setattr("shuimu.core.controller.UrllibTransport",
                         lambda: transport)
     return transport

@@ -12,6 +12,7 @@ from shuimu.plugins.cloud.cloud_page import (
     PAGE_MAIN,
     _ROLE_COURSE,
     _ROLE_PATH,
+    _ROLE_RECOGNIZED,
 )
 
 SHARE_URL = "https://cloud.tsinghua.edu.cn/d/0123456789abcdef0123/"
@@ -22,6 +23,8 @@ BROWSE_DETAIL = {
     "mounts": [{"path": "/专业核心课程/核仪器原理/", "name": "核仪器原理",
                 "url": SHARE_URL + "?p=x", "course_id": 2,
                 "course_name": "核仪器原理"}],
+    "recognized": [{"path": "/专业课/课组一/核医学仪器与方法/",
+                    "name": "核医学仪器与方法"}],
     "unmatched": ["/其他/"],
 }
 
@@ -56,6 +59,7 @@ class FakeController:
         self.mount_one_calls = []
         self.download_calls = []
         self.enabled_calls = []
+        self.add_course_calls = []
 
     def cloud_browse(self, url, max_depth=3, on_progress=None):
         """浏览替身(回放一次进度回调, 忠实还原 GUI 刷标签路径)."""
@@ -97,6 +101,13 @@ class FakeController:
         self.confirm = confirm
         self.enabled_calls.append((plugin_id, enabled))
         return ActionResult(True, "已启用", {})
+
+    def add_course(self, name, real_dir=None):
+        """建课替身: 入库并返回带 course_id 的结果."""
+        course_id = self.storage.add_course(name, real_dir or "")
+        self.add_course_calls.append(name)
+        return ActionResult(True, f"已建课程 #{course_id} {name}",
+                            {"course_id": course_id})
 
 
 def make_page(qtbot, tmp_path, **kwargs):
@@ -146,18 +157,18 @@ class TestActions:
         storage.close()
 
     def test_browse_fills_table(self, qtbot, tmp_path):
-        """浏览: 匹配表填充, 挂载按钮可用."""
+        """浏览: 匹配表填充(三态), 挂载按钮可用."""
         page, ctl, storage = make_page(qtbot, tmp_path)
         page.url_edit.setText(SHARE_URL)
         page.browse_button.click()
         assert ctl.browse_calls == [(SHARE_URL, 3)]
         tree = page.dir_tree
-        assert tree.topLevelItemCount() == 2
-        row0 = tree.topLevelItem(0)
-        row1 = tree.topLevelItem(1)
-        rows = {row0.text(0): row0, row1.text(0): row1}
+        assert tree.topLevelItemCount() == 3
+        rows = {tree.topLevelItem(i).text(0): tree.topLevelItem(i)
+                for i in range(tree.topLevelItemCount())}
         assert rows["核仪器原理"].text(1) == "核仪器原理"
         assert rows["核仪器原理"].text(2) == "待挂载"
+        assert rows["核医学仪器与方法"].text(2) == "课程·未建"
         assert rows["其他"].text(2) == "未匹配"
         assert page.mount_button.isEnabled()
         storage.close()
@@ -421,5 +432,57 @@ class TestDownloadRow:
         try:
             assert not ctl.download_calls
             assert target.text(2) == "待挂载"
+        finally:
+            storage.close()
+
+
+class TestRecognizedRows:
+    """识别为课程(未建)的目录行 (2026-11-28)."""
+
+    def _browse(self, page):
+        page.url_edit.setText(SHARE_URL)
+        page._browse()
+
+    def _recognized_item(self, page):
+        """取识别行(带 recognized role)."""
+        for i in range(page.dir_tree.topLevelItemCount()):
+            item = page.dir_tree.topLevelItem(i)
+            if item.data(0, _ROLE_RECOGNIZED):
+                return item
+        return None
+
+    def test_recognized_row_displayed(self, qtbot, tmp_path):
+        """识别行: 状态 课程·未建, 带路径 role."""
+        page, _ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        try:
+            item = self._recognized_item(page)
+            assert item is not None
+            assert item.text(0) == "核医学仪器与方法"
+            assert item.text(2) == "课程·未建"
+            assert item.data(0, _ROLE_PATH) == \
+                "/专业课/课组一/核医学仪器与方法/"
+            assert item.data(0, _ROLE_COURSE) is None
+        finally:
+            storage.close()
+
+    def test_new_course_mount_flow(self, qtbot, tmp_path):
+        """新建课程并挂载: 建课动作 + 单挂载(新课程 id), 行回填."""
+        page, ctl, storage = make_page(qtbot, tmp_path)
+        self._browse(page)
+        target = self._recognized_item(page)
+        emitted = []
+        page.resources_changed.connect(lambda: emitted.append(True))
+        page._mount_row_new_course(target)
+        try:
+            assert ctl.add_course_calls == ["核医学仪器与方法"]
+            course_id = next(row["id"] for row in ctl.storage.list_courses()
+                             if row["name"] == "核医学仪器与方法")
+            assert ctl.mount_one_calls == [
+                (SHARE_URL, "/专业课/课组一/核医学仪器与方法/",
+                 course_id)]
+            assert target.text(1) == "核医学仪器与方法"
+            assert target.text(2) == "已挂载"
+            assert emitted
         finally:
             storage.close()

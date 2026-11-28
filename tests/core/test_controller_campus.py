@@ -10,9 +10,8 @@ from shuimu.core.campus import (
     ROAM_FORM_URL,
     XSRF_URL,
 )
+from shuimu.core.campus_catalog import load_catalog
 from shuimu.core.campus_net import MemoryTransport, TransportError
-from shuimu.core.controller import Controller
-from shuimu.core.storage import Storage
 from tests.core.test_campus import (
     CALLBACK_URL,
     LOGIN_PAGE,
@@ -21,8 +20,17 @@ from tests.core.test_campus import (
     add_roam_info_tail,
     success_page,
 )
+from tests.core.controllers import make_isolated_controller
+from tests.core.test_campus_catalog import (
+    PAGE1_URL,
+    PAGE2_URL,
+    ROWS_PAGE1,
+    ROWS_PAGE2,
+    catalog_html,
+)
 
 USERNAME = "20231234567"
+
 PASSWORD = "pw-secret"
 
 
@@ -38,14 +46,9 @@ def ctl_campus(tmp_path, monkeypatch):
         "shuimu.core.controller.default_campus_fingerprint_path",
         lambda: str(tmp_path / "campus-fingerprint"))
     transport = MemoryTransport()
-    storage = Storage(str(tmp_path / "ctl.db"))
-    controller = Controller(
-        storage, schedule_path=str(tmp_path / "s.yaml"),
-        links_path=str(tmp_path / "links.yaml"),
-        plugins_state_path=str(tmp_path / "plugins.yaml"),
-        external_plugins_dir=str(tmp_path / "ext-plugins"),
-        campus_session_path=str(tmp_path / "campus-session.json"),
-        campus_transport_factory=lambda: transport)
+    controller, storage = make_isolated_controller(
+        tmp_path, transport,
+        catalog_path=str(tmp_path / "course-catalog.yaml"))
     controller.plugins.set_enabled("campus", True)
     yield controller, transport
     storage.close()
@@ -84,14 +87,7 @@ class TestCampusActions:
             "shuimu.core.controller.default_campus_fingerprint_path",
             lambda: str(tmp_path / "campus-fingerprint"))
         transport = MemoryTransport()
-        storage = Storage(str(tmp_path / "ctl.db"))
-        controller = Controller(
-            storage, schedule_path=str(tmp_path / "s.yaml"),
-            links_path=str(tmp_path / "links.yaml"),
-            plugins_state_path=str(tmp_path / "plugins.yaml"),
-            external_plugins_dir=str(tmp_path / "ext-plugins"),
-            campus_session_path=str(tmp_path / "campus-session.json"),
-            campus_transport_factory=lambda: transport)
+        controller, storage = make_isolated_controller(tmp_path, transport)
         result = controller.campus_login("20231234567", "pw")
         assert not result.ok and "未启用" in result.message
         assert not transport.requests
@@ -193,3 +189,83 @@ class TestCampusActions:
         assert "campus_logout" in actions
         again = ctl.campus_logout()
         assert again.ok and "本无会话" in again.message
+
+
+class TestCampusCatalogActions:
+    """课程名录刷新/状态动作 (2026-11-28)."""
+
+    def _login_session(self, ctl):
+        """写入一个已登录形态的会话文件."""
+        ctl._campus_store().save(
+            {"username": USERNAME, "cookies": {}})
+
+    def _catalog_routes(self, transport):
+        """两页开课目录路由 (复用 campus_catalog 测试构造器)."""
+        transport.add("GET", PAGE1_URL,
+                      content=catalog_html(ROWS_PAGE1).encode("gbk"))
+        transport.add("GET", PAGE2_URL,
+                      content=catalog_html(ROWS_PAGE2, page=2).encode("gbk"))
+
+    def test_refresh_writes_catalog_and_traces(self, ctl_campus):
+        """刷新: 缓存落盘 + catalog_import 留痕 + 会话回写."""
+        controller, transport = ctl_campus
+        self._login_session(controller)
+        self._catalog_routes(transport)
+        pages = []
+        result = controller.campus_catalog_refresh(
+            semesters=["2026-2027-1"],
+            on_page=lambda sem, page, total: pages.append((sem, page)))
+        assert result.ok, result.message
+        assert "2026-2027-1 3 门" in result.message
+        assert pages == [("2026-2027-1", 1), ("2026-2027-1", 2)]
+        catalog = load_catalog(controller._course_catalog_path())
+        assert catalog["semesters"]["2026-2027-1"]["fetched"] == 3
+        names = {row["name"] for row in
+                 catalog["semesters"]["2026-2027-1"]["courses"]}
+        assert names == {"新城市科学", "核电子学", "线性代数"}
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "catalog_import"]
+        assert len(ops) == 1
+        assert json.loads(ops[0]["params"])["semesters"] == ["2026-2027-1"]
+        session = controller._campus_store().load()
+        assert session.get("saved_at")
+
+    def test_refresh_default_current_semester(self, ctl_campus):
+        """缺省学期: 当前学期 (monkeypatch 决定性)."""
+        controller, transport = ctl_campus
+        self._login_session(controller)
+        self._catalog_routes(transport)
+        controller.campus_catalog_refresh()
+        catalog = load_catalog(controller._course_catalog_path())
+        assert "2026-2027-1" in catalog["semesters"]
+
+    def test_refresh_invalid_semester(self, ctl_campus):
+        """学期代码形态错: 失败且零请求."""
+        controller, transport = ctl_campus
+        self._login_session(controller)
+        result = controller.campus_catalog_refresh(semesters=["x"])
+        assert not result.ok and "形态" in result.message
+        assert not transport.requests
+
+    def test_refresh_not_logged_in(self, ctl_campus):
+        """未登录: 失败提示."""
+        controller, _transport = ctl_campus
+        result = controller.campus_catalog_refresh(semesters=["2026-2027-1"])
+        assert not result.ok and "未登录" in result.message
+
+    def test_status_without_file(self, ctl_campus):
+        """无缓存: 提示未生成, ok."""
+        controller, _transport = ctl_campus
+        result = controller.campus_catalog_status()
+        assert result.ok and "未生成" in result.message
+
+    def test_status_after_refresh(self, ctl_campus):
+        """刷新后: 状态列出学期与门数, 浏览侧名录缓存已重载."""
+        controller, transport = ctl_campus
+        self._login_session(controller)
+        self._catalog_routes(transport)
+        controller.campus_catalog_refresh(semesters=["2026-2027-1"])
+        result = controller.campus_catalog_status()
+        assert "2026-2027-1" in result.message and "3 门" in result.message
+        assert controller._catalog_names() == \
+            {"新城市科学", "核电子学", "线性代数"}

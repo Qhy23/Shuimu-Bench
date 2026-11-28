@@ -107,6 +107,16 @@ def default_ai_config_path() -> str:
     return os.path.join(project_root(), "data", "ai-config.json")
 
 
+def default_course_catalog_path() -> str:
+    """课程名录缓存 YAML 位置 (2026-11-28, 全校开课名录, 云盘识别用).
+
+    由 campus 插件的刷新动作生成 (gitignored); 同款 dev/frozen 分叉.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.join(user_data_dir(), "course-catalog.yaml")
+    return os.path.join(project_root(), "data", "course-catalog.yaml")
+
+
 def user_data_dir() -> str:
     """平台用户数据目录."""
     if sys.platform == "win32":

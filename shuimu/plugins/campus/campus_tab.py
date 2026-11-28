@@ -14,17 +14,18 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFormLayout,
+    QApplication,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from shuimu.core.campus import CampusProfile
 from shuimu.core.controller import Controller
+from shuimu.gui.stacked import build_stack
 from shuimu.gui import artwork, theme
 from shuimu.gui.dialogs import confirm_network_enable, warn
 
@@ -93,10 +94,7 @@ class CampusTab(QWidget):
     def __init__(self, ctl: Controller, parent=None):
         super().__init__(parent)
         self._ctl = ctl
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.stack = QStackedWidget()
-        layout.addWidget(self.stack)
+        self.stack = build_stack(self)
         self._build_disabled_page()
         self._build_login_page()
         self._build_logged_page()
@@ -182,6 +180,21 @@ class CampusTab(QWidget):
             f"color: {theme.tokens().danger};")
         self.notice_label.hide()
         column.addWidget(self.notice_label)
+        # 课程名录 (2026-11-28): 全校开课名录缓存, 云盘目录识别用
+        self.catalog_label = QLabel("")
+        self.catalog_label.setWordWrap(True)
+        self.catalog_label.setStyleSheet(
+            f"color: {theme.tokens().fg_dim};")
+        column.addWidget(self.catalog_label)
+        catalog_row = QHBoxLayout()
+        self.catalog_refresh_button = QPushButton("刷新课程名录")
+        self.catalog_refresh_button.setToolTip(
+            "从信息门户拉取全校开课名录(当前学期, 约需几分钟);\n"
+            "云盘浏览据此把未建课程的目录识别出来")
+        self.catalog_refresh_button.clicked.connect(self._catalog_refresh)
+        catalog_row.addWidget(self.catalog_refresh_button)
+        catalog_row.addStretch(1)
+        column.addLayout(catalog_row)
         row = QHBoxLayout()
         self.refresh_button = QPushButton("刷新状态")
         self.refresh_button.clicked.connect(self._refresh_session)
@@ -231,8 +244,44 @@ class CampusTab(QWidget):
                  for label, value in profile.display_fields()]
         lines.append(f"(上次校验: {checked_text})")
         self.profile_label.setText("\n".join(lines))
+        self._refresh_catalog_label()
         self.notice_label.hide()
         self.relogin_button.hide()
+
+    def _refresh_catalog_label(self) -> None:
+        """课程名录状态一行 (只读缓存文件, 零联网)."""
+        try:
+            result = self._ctl.campus_catalog_status()
+            self.catalog_label.setText(result.message)
+        except Exception:  # pylint: disable=broad-except
+            self.catalog_label.setText("")
+
+    def _catalog_refresh(self) -> None:
+        """刷新课程名录: 同步网络调用, 逐页刷标签 (2026-11-28)."""
+        buttons = (self.catalog_refresh_button, self.refresh_button,
+                   self.relogin_button, self.logout_button,
+                   self.login_button)
+        for button in buttons:
+            button.setEnabled(False)
+
+        def _page(semester, page, pages):
+            """逐页进度(拉取期间刷 UI)."""
+            self.catalog_label.setText(
+                f"正在拉取 {semester}: 第 {page}/{pages} 页...")
+            QApplication.processEvents()
+        try:
+            result = self._ctl.campus_catalog_refresh(on_page=_page)
+        except Exception:  # pylint: disable=broad-except
+            traceback.print_exc()
+            result = None
+        for button in buttons:
+            button.setEnabled(True)
+        if result is None:
+            warn(self, "刷新课程名录失败", "发生未预期异常, 详情见控制台")
+            return
+        self.catalog_label.setText(result.message)
+        if not result.ok:
+            warn(self, "刷新课程名录失败", result.message)
 
     # ---- 动作 ----
 
@@ -240,6 +289,8 @@ class CampusTab(QWidget):
         """主题切换后刷新内联颜色(其余由全局 QSS 接管)."""
         self.notice_label.setStyleSheet(
             f"color: {theme.tokens().danger};")
+        self.catalog_label.setStyleSheet(
+            f"color: {theme.tokens().fg_dim};")
 
     def _enable_plugin(self) -> None:
         """启用校园插件(经网络权限确认框)."""

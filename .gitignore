@@ -25,6 +25,7 @@ data/links.yaml
 data/plugins.yaml
 data/trash/
 data/campus-session.json
+data/course-catalog.yaml
 data/campus-fingerprint
 data/campus-debug/
 data/ai-config.json

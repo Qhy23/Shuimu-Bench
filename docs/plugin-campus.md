@@ -33,6 +33,20 @@ python cli.py campus-calendar
 
 GUI 入口在右栏"日程"页签的"从门户拉取..."按钮. 学期范围取自 `config.yaml` 的 `schedule.semester_start` 与 `week_count`, 未配置会提示. 会话失效时提示重新 `campus-login`.
 
+## 刷新课程名录 (2026-11-28)
+
+从信息门户的"开课信息"(教务处)应用拉取**全校开课名录**, 存为本机缓存 `data/course-catalog.yaml` (按学期分段, 按课程名去重). 云盘插件的目录匹配用它把"是一门课但本地还没建"的目录识别出来, 因此**不要求先建课程**:
+
+```bash
+python cli.py campus-catalog-refresh                       # 当前学期 (约几分钟, 逐页拉取)
+python cli.py campus-catalog-refresh --semester 2025-2026-3   # 指定学期, 可重复多学期累积
+python cli.py campus-catalog                               # 只读查看缓存状态 (不联网)
+```
+
+- 缺省学期按当天推断: 秋季 `YYYY-YYYY+1-1`, 春季 `-2`, 夏季 `-3`; 重复刷新整体替换该学期段
+- 读取纯本地: 名录只在刷新时联网 (campus 插件的显式授权), 云盘浏览匹配不再联网
+- GUI 入口在右栏"校园"页签 (已登录页) 的"刷新课程名录"按钮, 逐页显示进度
+
 ## 二次认证(2FA)
 
 账号开启二次认证时, 登录与门户漫游都可能要求验证(未信任设备每个应用授权都会再要一轮). 非交互场景可预置:

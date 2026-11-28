@@ -72,10 +72,13 @@ def _emit(result: ActionResult) -> int:
 
 
 def _print_plans(result: ActionResult) -> None:
-    """cloud-browse 的匹配明细(目录 -> 课程)."""
+    """cloud-browse 的匹配明细(目录 -> 课程/识别/未匹配)."""
     for plan in result.detail.get("mounts") or []:
         print(f"{plan['path']}\n    -> {plan['course_name']}\n"
               f"    {plan['url']}")
+    for entry in result.detail.get("recognized") or []:
+        print(f"{entry['path']}\n    -> (课程·未建本地, "
+              f"右键/--course 可挂载)")
     unmatched = result.detail.get("unmatched") or []
     for name in unmatched:
         print(f"{name}\n    -> (未匹配)")

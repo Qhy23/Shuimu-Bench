@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMenu,
     QPushButton,
-    QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import (
 
 from shuimu.core.config import workspace_root_value
 from shuimu.core.controller import Controller
+from shuimu.gui.stacked import build_stack
 from shuimu.gui import theme
 from shuimu.gui.dialogs import confirm_network_enable, warn
 
@@ -32,6 +32,7 @@ PAGE_DISABLED, PAGE_MAIN = 0, 1
 
 _ROLE_PATH = Qt.ItemDataRole.UserRole
 _ROLE_COURSE = Qt.ItemDataRole.UserRole + 1
+_ROLE_RECOGNIZED = Qt.ItemDataRole.UserRole + 2
 
 
 class CloudPage(QWidget):
@@ -44,10 +45,7 @@ class CloudPage(QWidget):
         super().__init__(parent)
         self._ctl = ctl
         self._browse_url = ""          # 最近浏览成功的规范链接
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.stack = QStackedWidget()
-        layout.addWidget(self.stack)
+        self.stack = build_stack(self)
         self._build_disabled_page()
         self._build_main_page()
         self.refresh_state()
@@ -95,7 +93,9 @@ class CloudPage(QWidget):
         self.share_label.setStyleSheet(f"color: {theme.tokens().fg_dim};")
         column.addWidget(self.share_label)
         self.hint_label = QLabel("浏览后, 与课程同名的目录会自动匹配;"
-                                 " 未匹配目录右键可手动挂载到指定课程.")
+                                 " 未匹配目录右键可手动挂载到指定课程."
+                                 " 刷新课程名录(校园页签)后, 未建课程的"
+                                 " 目录会识别出来, 可右键一键建课并挂载.")
         self.hint_label.setWordWrap(True)
         column.addWidget(self.hint_label)
 
@@ -184,7 +184,7 @@ class CloudPage(QWidget):
         self.resources_changed.emit()
 
     def _row_context_menu(self, pos) -> None:
-        """目录行右键: 匹配行可单挂载/下载, 未匹配行可手动挂载到课程."""
+        """目录行右键: 匹配行可单挂载/下载, 其余可手动/新建课程挂载."""
         item = self.dir_tree.itemAt(pos)
         if item is None or item.data(0, _ROLE_PATH) is None:
             return
@@ -198,10 +198,50 @@ class CloudPage(QWidget):
                 "按目录结构下载到本地(默认该课程的真实文件目录)")
             download.triggered.connect(lambda: self._download_row(item))
         else:
+            if item.data(0, _ROLE_RECOGNIZED):
+                new_course = menu.addAction("新建课程并挂载")
+                new_course.setToolTip(
+                    "以该目录名新建本地课程, 并把目录登记为其链接资源")
+                new_course.triggered.connect(
+                    lambda: self._mount_row_new_course(item))
             manual = menu.addAction("挂载到课程...")
             manual.setToolTip("把该目录登记为指定课程的链接资源")
             manual.triggered.connect(lambda: self._mount_row_manual(item))
         menu.exec(self.dir_tree.viewport().mapToGlobal(pos))
+
+    def _mount_row_new_course(self, item) -> None:
+        """识别为课程的目录: 以目录名建课并挂载 (2026-11-28).
+
+        建课失败且课程已存在时改为挂到既有课程; 其余失败提示.
+        """
+        if not self._browse_url:
+            return
+        name = item.text(0)
+        result = self._ctl.add_course(name)
+        course_id = result.detail.get("course_id") if result.ok else None
+        if course_id is None:
+            existing = next(
+                (row["id"] for row in self._ctl.storage.list_courses()
+                 if row["name"] == name), None)
+            if existing is None:
+                self.status_message.emit(result.message)
+                self.hint_label.setText(result.message)
+                warn(self, "新建课程失败", result.message)
+                return
+            course_id = existing
+        self._set_busy(True, "正在挂载...")
+        mount = self._ctl.cloud_mount_one(
+            self._browse_url, item.data(0, _ROLE_PATH),
+            course_id=course_id)
+        self._set_busy(False)
+        self.status_message.emit(mount.message)
+        self.hint_label.setText(mount.message)
+        if mount.ok:
+            item.setText(1, name)
+            item.setText(2, "已挂载")
+            self.resources_changed.emit()
+        else:
+            warn(self, "挂载失败", mount.message)
 
     def _mount_row_manual(self, item) -> None:
         """手动挂载未匹配目录: 选课程后登记 (2026-11-27)."""
@@ -283,17 +323,25 @@ class CloudPage(QWidget):
             QApplication.processEvents()
 
     def _fill_plans(self, detail: dict) -> None:
-        """浏览结果填充: 目录 -> 匹配课程/未匹配(未匹配带层级路径)."""
+        """浏览结果填充: 匹配/识别为课程(未建)/未匹配 三态.
+
+        识别依赖课程名录缓存 (campus 页签刷新生成); 无名录时
+        recognized 为空, 表现为匹配/未匹配两态.
+        """
         title = detail.get("share") or "云盘资料库"
         self.share_label.setText(f"«{title}»")
         mounts = list(detail.get("mounts") or [])
+        recognized = list(detail.get("recognized") or [])
         unmatched = list(detail.get("unmatched") or [])
-        rows = ([(m, m["name"], "待挂载", m["path"]) for m in mounts]
-                + [(None, path.strip("/"), "未匹配", path)
+        rows = ([(m, m["name"], "待挂载", m["path"], False)
+                 for m in mounts]
+                + [(None, r["name"], "课程·未建", r["path"], True)
+                   for r in recognized]
+                + [(None, path.strip("/"), "未匹配", path, False)
                    for path in unmatched])
         rows.sort(key=lambda row: row[1])
         self.dir_tree.clear()
-        for mount, label, state, path in rows:
+        for mount, label, state, path, is_recognized in rows:
             course_name = mount["course_name"] if mount else ""
             item = QTreeWidgetItem([label, course_name, state])
             # 行定位: path 目录路径(手动挂载/单挂载/下载共用)
@@ -303,5 +351,7 @@ class CloudPage(QWidget):
                 item.setData(0, _ROLE_COURSE, mount.get("course_id"))
             else:
                 item.setForeground(1, Qt.GlobalColor.gray)
+                if is_recognized:
+                    item.setData(0, _ROLE_RECOGNIZED, True)
             self.dir_tree.addTopLevelItem(item)
         self.mount_button.setEnabled(bool(mounts))

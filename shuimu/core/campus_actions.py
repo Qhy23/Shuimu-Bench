@@ -1,27 +1,37 @@
 """CampusActions 混入 (Controller 继承): 校园账户动作.
 
 自 controller.py 分出 (2026-11-22, 文件超 1000 行, 与 learn/cloud/ai
-动作混入同构): 登录/状态/登出/教学日历拉取. 门禁与会话存储 helper
-(_campus_gate/_campus_store) 留在 controller 宿主 — learn_actions 同款
-依赖方式, 且测试隔离的 monkeypatch 锚点在 controller 命名空间.
+动作混入同构): 登录/状态/登出/教学日历拉取/课程名录刷新. 门禁与会话
+存储 helper (_campus_gate/_campus_store) 留在 controller 宿主 —
+learn_actions 同款依赖方式, 且测试隔离的 monkeypatch 锚点在
+controller 命名空间.
 """
 
 import time
 from datetime import timedelta
 
 from shuimu.core.actions import ActionResult
+from shuimu.core import campus_catalog
 from shuimu.core.campus import CampusClient, CampusError, perform_login
 from shuimu.core.campus_calendar import (
     CalendarClient,
     CalendarError,
     parse_jxrl,
 )
+from shuimu.core.campus_catalog import (
+    CatalogClient,
+    CatalogError,
+    load_catalog_names,
+)
 from shuimu.core.campus_net import CookieJar, TransportError
-from shuimu.core.schedule import save_schedule
+from shuimu.core.paths import default_course_catalog_path
 
 
 class CampusActions:
     """校园账户相关动作 (依赖宿主的 storage/plugins/会话路径与传输工厂)."""
+
+    # 名录名字集缓存 (None=未加载; 类属性默认, 刷新动作实例级置 None)
+    _catalog_names_cache = None
 
     # ---- 校园 ----
 
@@ -145,13 +155,9 @@ class CampusActions:
         except TransportError as exc:
             return ActionResult(False, f"网络失败: {exc}")
         parsed = parse_jxrl(rows)
-        data = self.schedule_snapshot()
-        replaced = len(data.courses)
-        data.courses = parsed.events
-        try:
-            save_schedule(self.schedule_path, data)
-        except OSError as exc:
-            return ActionResult(False, f"保存失败: {exc}")
+        replaced = self.replace_schedule_courses(parsed)
+        if replaced < 0:
+            return ActionResult(False, "保存失败")
         session["cookies"] = jar.as_dict()
         session["saved_at"] = time.time()
         store.save(session)
@@ -169,3 +175,113 @@ class CampusActions:
             message += f", {len(parsed.warnings)} 行无法解析"
         message += ")"
         return ActionResult(True, message, detail)
+
+    # ---- 课程名录 (2026-11-28, 云盘目录识别用) ----
+
+    def _course_catalog_path(self) -> str:
+        """课程名录缓存路径(宿主可注入; 默认经 paths 分发).
+
+        default_course_catalog_path 的调用点在本模块命名空间 — 测试
+        隔离 monkeypatch 锚点为 shuimu.core.campus_actions.
+        """
+        return self._catalog_path or default_course_catalog_path()
+
+    def _catalog_names(self):
+        """课程名录名字集(惰性缓存; 无缓存文件返回 None).
+
+        云盘目录识别用 (cloud_actions 注入 plan_share); 名录刷新动作
+        置空缓存重载.
+        """
+        if self._catalog_names_cache is None:
+            self._catalog_names_cache = \
+                load_catalog_names(self._course_catalog_path())
+        return self._catalog_names_cache or None
+
+    def campus_catalog_status(self) -> ActionResult:
+        """只读: 课程名录缓存的学期与条数 (零联网不留痕)."""
+        catalog = campus_catalog.load_catalog(self._course_catalog_path())
+        if catalog is None:
+            return ActionResult(
+                True, "课程名录未生成; 刷新后云盘可识别未建课程的目录",
+                {"semesters": {}})
+        semesters = {name: {
+            "courses": len((section or {}).get("courses") or []),
+            "fetched": (section or {}).get("fetched", 0)}
+            for name, section in (catalog.get("semesters") or {}).items()}
+        total = sum(item["courses"] for item in semesters.values())
+        refreshed = catalog.get("refreshed_at") or ""
+        detail = {"semesters": semesters, "total": total,
+                  "refreshed_at": refreshed}
+        parts = ", ".join(f"{name} {item['courses']} 门"
+                          for name, item in sorted(semesters.items()))
+        message = f"课程名录: {parts}(共 {total} 门)" if parts else \
+            "课程名录为空"
+        return ActionResult(True, message, detail)
+
+    def campus_catalog_refresh(self, semesters=None,
+                               on_page=None) -> ActionResult:
+        """拉取全校开课名录并入缓存, 留痕 action=catalog_import.
+
+        semesters 为学期代码列表 (YYYY-YYYY-[123]), 缺省取当前学期;
+        重复刷新整体替换该学期段 (按课程名去重存储). on_page(学期,
+        当前页, 总页数) 每页回调 (GUI 进度用). 拉取走 campus 插件的
+        显式授权联网, 读取纯本地 (核心零网络不破).
+        """
+        gate = self._campus_gate()
+        if gate is not None:
+            return gate
+        wanted = [str(item).strip() for item in (semesters or
+                   [campus_catalog.current_semester_code()])]
+        wanted = [item for item in wanted if item]
+        bad = [item for item in wanted
+               if not campus_catalog.valid_semester(item)]
+        if bad:
+            return ActionResult(
+                False, "学期代码形态应为 YYYY-YYYY-[123]: "
+                       + ", ".join(bad))
+        store = self._campus_store()
+        session = store.load()
+        if session is None:
+            return ActionResult(False, "未登录校园账号",
+                                {"state": "logged_out"})
+        jar = CookieJar()
+        jar.load(session.get("cookies") or {})
+        client = CatalogClient(self._campus_transport_factory(), jar)
+        catalog = campus_catalog.load_catalog(self._course_catalog_path()) \
+            or {"semesters": {}}
+        detail = {"semesters": {}, "path": self._course_catalog_path()}
+        try:
+            for semester in wanted:
+                rows, stats = client.fetch_semester(
+                    semester,
+                    on_page=(lambda page, pages, sem=semester:
+                             on_page(sem, page, pages))
+                    if on_page is not None else None)
+                campus_catalog.merge_semester(catalog, semester, rows)
+                detail["semesters"][semester] = {
+                    "fetched": len(rows), "pages": stats.get("pages", 0),
+                    "courses": len(
+                        catalog["semesters"][semester]["courses"])}
+        except CatalogError as exc:
+            return ActionResult(False, str(exc),
+                                {"state": "campus_error"})
+        except TransportError as exc:
+            return ActionResult(False, f"网络失败: {exc}",
+                                {"state": "network_error"})
+        catalog["refreshed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        try:
+            campus_catalog.save_catalog(self._course_catalog_path(),
+                                        catalog)
+        except OSError as exc:
+            return ActionResult(False, f"保存失败: {exc}")
+        session["cookies"] = jar.as_dict()
+        session["saved_at"] = time.time()
+        store.save(session)
+        self._catalog_names_cache = None   # 下次浏览重载名录
+        self.storage.log_operation("catalog_import",
+                                   params={"semesters": wanted},
+                                   detail=detail)
+        parts = ", ".join(
+            f"{name} {item['courses']} 门"
+            for name, item in detail["semesters"].items())
+        return ActionResult(True, f"课程名录已更新: {parts}", detail)

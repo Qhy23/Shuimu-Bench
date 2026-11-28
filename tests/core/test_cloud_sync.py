@@ -87,6 +87,13 @@ class TestMatchCourse:
         """空目录名不匹配."""
         assert match_course("  ", self.LOCAL) is None
 
+    def test_nfkc_fullwidth_equivalent(self):
+        """全角/半角形态 NFKC 归一后互认 (2026-11-28)."""
+        assert match_course("大学物理A(1)",
+                            {3: "大学物理Ａ（１）"}) == 3
+        assert match_course("大学物理Ａ（１）",
+                            {3: "大学物理A(1)"}) == 3
+
 
 class TestCollectCandidates:
     """未命中才下降的候选收集 (2026-11-27)."""
@@ -110,7 +117,7 @@ class TestCollectCandidates:
         for path, rows in tree.items():
             add_dirents(transport, rows,
                         path=None if path == "/" else path)
-        matched, unmatched = collect_candidates(
+        matched, _recognized, unmatched = collect_candidates(
             self._client(transport), TOKEN, "/", 3, self.LOCAL)
         assert {item.name for item, _cid in matched} == \
             {"线性代数", "核电子学"}
@@ -121,7 +128,7 @@ class TestCollectCandidates:
         transport = MemoryTransport()
         add_share_page(transport)
         add_dirents(transport, [dir_row("核电子学")])
-        matched, unmatched = collect_candidates(
+        matched, _recognized, unmatched = collect_candidates(
             self._client(transport), TOKEN, "/", 3, self.LOCAL)
         assert [item.name for item, _cid in matched] == ["核电子学"]
         assert not unmatched
@@ -141,7 +148,7 @@ class TestCollectCandidates:
         for path, rows in tree.items():
             add_dirents(transport, rows,
                         path=None if path == "/" else path)
-        matched, unmatched = collect_candidates(
+        matched, _recognized, unmatched = collect_candidates(
             self._client(transport), TOKEN, "/", 3, local)
         assert not matched
         assert "/射线源导论/阶段测试/" in unmatched
@@ -159,9 +166,50 @@ class TestCollectCandidates:
         for path, rows in tree.items():
             add_dirents(transport, rows,
                         path=None if path == "/" else path)
-        _matched, unmatched = collect_candidates(
+        _matched, _recognized, unmatched = collect_candidates(
             self._client(transport), TOKEN, "/", 3, self.LOCAL)
         assert unmatched == ["/一/", "/一/二/", "/一/二/三/"]
+
+    def test_catalog_recognized(self):
+        """名录命中: 识别为未建课程, 不再下降 (2026-11-28)."""
+        tree = {
+            "/": [dir_row("专业课")],
+            "/专业课/": [dir_row("课组一", parent="/专业课/")],
+            "/专业课/课组一/": [dir_row("核电子学",
+                                    parent="/专业课/课组一/"),
+                          dir_row("核医学仪器与方法",
+                                  parent="/专业课/课组一/")],
+        }
+        transport = MemoryTransport()
+        add_share_page(transport)
+        for path, rows in tree.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        matched, recognized, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/", 3, self.LOCAL,
+            catalog={"核医学仪器与方法"})
+        assert [item.name for item, _cid in matched] == ["核电子学"]
+        assert [item.name for item in recognized] == ["核医学仪器与方法"]
+        assert unmatched == ["/专业课/", "/专业课/课组一/"]
+
+    def test_catalog_absent_no_recognition(self):
+        """无名录: 课程目录落 unmatched 并继续下降 (旧行为)."""
+        tree = {
+            "/": [dir_row("核医学仪器与方法")],
+            "/核医学仪器与方法/": [dir_row("习题",
+                                      parent="/核医学仪器与方法/")],
+            "/核医学仪器与方法/习题/": [],
+        }
+        transport = MemoryTransport()
+        add_share_page(transport)
+        for path, rows in tree.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        matched, recognized, unmatched = collect_candidates(
+            self._client(transport), TOKEN, "/", 3, self.LOCAL)
+        assert not matched and not recognized
+        assert unmatched == ["/核医学仪器与方法/",
+                             "/核医学仪器与方法/习题/"]
 
     def test_walk_dirs_limit(self, monkeypatch):
         """目录总数超上限抛 CloudError."""

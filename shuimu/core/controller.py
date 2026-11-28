@@ -104,7 +104,8 @@ class Controller(CampusActions, FolderActions, LearnActions,
                  campus_transport_factory=None,
                  ai_transport_factory=None,
                  ai_config_path: str = None,
-                 user_config_path: str = None):
+                 user_config_path: str = None,
+                 catalog_path: str = None):
         self.storage = storage
         self.config = config or load_config()
         self._user_config_path = user_config_path \
@@ -115,6 +116,7 @@ class Controller(CampusActions, FolderActions, LearnActions,
         self._plugins_state_path = plugins_state_path
         self._external_plugins_dir = external_plugins_dir
         self._campus_session_path = campus_session_path
+        self._catalog_path = catalog_path
         self._campus_transport_factory = campus_transport_factory \
             or UrllibTransport
         self._ai_transport_factory = ai_transport_factory or UrllibAiTransport
@@ -873,6 +875,20 @@ class Controller(CampusActions, FolderActions, LearnActions,
         scope = f"系列 {removed} 场" if removed > 1 else "1 条"
         return ActionResult(True, f"已删除{scope}日程", {"removed": removed})
 
+    def replace_schedule_courses(self, parsed) -> int:
+        """替换 schedule 的 courses 段, 返回被替换条数 (失败 -1).
+
+        manual 与 todos 不动; HTML 手动导入与门户拉取共用.
+        """
+        data = self.schedule_snapshot()
+        replaced = len(data.courses)
+        data.courses = parsed.events
+        try:
+            save_schedule(self.schedule_path, data)
+        except OSError:
+            return -1
+        return replaced
+
     def import_courses(self, path: str) -> ActionResult:
         """从个人校历 html 导入课程(联排课自动合并), 替换 courses 段.
 
@@ -882,13 +898,9 @@ class Controller(CampusActions, FolderActions, LearnActions,
             parsed = parse_calendar_html(path)
         except (OSError, ValueError) as exc:
             return ActionResult(False, f"导入失败: {exc}")
-        data = self.schedule_snapshot()
-        replaced = len(data.courses)
-        data.courses = parsed.events
-        try:
-            save_schedule(self.schedule_path, data)
-        except OSError as exc:
-            return ActionResult(False, f"保存失败: {exc}")
+        replaced = self.replace_schedule_courses(parsed)
+        if replaced < 0:
+            return ActionResult(False, "保存失败")
         self.storage.log_operation(
             "import_courses", params={"path": path},
             detail={"courses": len(parsed.events), "replaced": replaced,

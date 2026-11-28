@@ -10,7 +10,8 @@ from shuimu.core.actions import ActionResult
 from shuimu.core.controller import Controller
 
 CAMPUS_COMMANDS = ("campus-login", "campus-status", "campus-logout",
-                   "campus-calendar")
+                   "campus-calendar", "campus-catalog",
+                   "campus-catalog-refresh")
 
 
 def build_campus_subcommands(sub) -> None:
@@ -35,6 +36,17 @@ def build_campus_subcommands(sub) -> None:
         "campus-calendar",
         help="从信息门户拉取教学日历, 替换日程课程段(需校园登录)")
 
+    sub.add_parser(
+        "campus-catalog",
+        help="查看课程名录缓存(全校开课名录, 只读不联网)")
+
+    p_catalog = sub.add_parser(
+        "campus-catalog-refresh",
+        help="拉取全校开课名录入缓存(云盘目录识别用, 需校园登录)")
+    p_catalog.add_argument(
+        "--semester", metavar="CODE", action="append", default=None,
+        help="学期代码 YYYY-YYYY-[123], 可重复; 缺省当前学期")
+
 
 def run_campus_command(ctl: Controller, args) -> int:
     """执行校园相关子命令; 供 cli/main.py 的分发调用."""
@@ -44,7 +56,23 @@ def run_campus_command(ctl: Controller, args) -> int:
         return _cmd_campus_status(ctl, args)
     if args.command == "campus-calendar":
         return _emit(ctl.campus_calendar_import())
+    if args.command == "campus-catalog":
+        return _emit(ctl.campus_catalog_status())
+    if args.command == "campus-catalog-refresh":
+        return _cmd_catalog_refresh(ctl, args)
     return _emit(ctl.campus_logout())
+
+
+def _cmd_catalog_refresh(ctl: Controller, args) -> int:
+    """campus-catalog-refresh: 逐页打印进度(分钟级拉取)."""
+    def _page(semester, page, pages):
+        """逐页进度行."""
+        print(f"  {semester}: 第 {page}/{pages} 页", end="\r",
+              flush=True)
+    result = ctl.campus_catalog_refresh(semesters=args.semester,
+                                        on_page=_page)
+    print()
+    return _emit(result)
 
 
 def _emit(result: ActionResult) -> int:

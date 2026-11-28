@@ -56,7 +56,8 @@ class CloudActions:
         try:
             outcome = plan_share(self.storage, client, ref.root_url,
                                  clamp_depth(max_depth),
-                                 on_progress=on_progress)
+                                 on_progress=on_progress,
+                                 catalog=self._catalog_names())
         except TransportError as exc:
             return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
                                 {"state": "network_error"})
@@ -69,6 +70,8 @@ class CloudActions:
                         "course_id": m.course_id,
                         "course_name": m.course_name}
                        for m in outcome.mounts],
+            "recognized": [{"path": r.path, "name": r.name}
+                           for r in outcome.recognized],
             "unmatched": list(outcome.unmatched),
         }
         return ActionResult(True, outcome.summary(), detail)
@@ -129,7 +132,8 @@ class CloudActions:
         client = CloudClient(self._campus_transport_factory())
         try:
             planned = plan_share(self.storage, client, ref.root_url,
-                                 clamp_depth(max_depth))
+                                 clamp_depth(max_depth),
+                                 catalog=self._catalog_names())
         except TransportError as exc:
             return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
                                 {"state": "network_error"})
@@ -142,7 +146,8 @@ class CloudActions:
                        for row in self.storage.list_courses()}
             if course_id not in courses:
                 return ActionResult(False, f"课程不存在: {course_id}")
-            if plan is None and path not in planned.unmatched:
+            if plan is None and path not in planned.unmatched and \
+                    path not in [r.path for r in planned.recognized]:
                 return ActionResult(
                     False, f"浏览结果中没有该目录: {path or '(根)'}")
             plan = CloudMountPlan(
@@ -163,6 +168,8 @@ class CloudActions:
                 [{"course": plan.course_name, "dir": plan.name,
                   "url": plan.url, "resource_id": rid}],
             "skipped": [[plan.course_name, plan.name]] if skipped else [],
+            "recognized": [{"path": r.path, "name": r.name}
+                           for r in planned.recognized],
             "unmatched": list(planned.unmatched),
         }
         params = {"url": planned.share.root_url,
@@ -194,7 +201,8 @@ class CloudActions:
             return ActionResult(False, str(exc))
         client = CloudClient(self._campus_transport_factory())
         try:
-            planned = plan_share(self.storage, client, ref.root_url)
+            planned = plan_share(self.storage, client, ref.root_url,
+                                 catalog=self._catalog_names())
         except TransportError as exc:
             return ActionResult(False, f"暂时无法访问(网络异常): {exc}",
                                 {"state": "network_error"})

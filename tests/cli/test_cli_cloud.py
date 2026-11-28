@@ -1,11 +1,13 @@
 """CLI 云盘子命令测试: cloud-download 按结构下载 (2026-11-24 todo#6)."""
 
 
+import json
 import re
 
 import pytest
 
 from shuimu.cli import main
+from shuimu.core.campus_net import MemoryTransport
 from shuimu.core.cloud import CLOUD_ORIGIN, file_download_url
 from tests.cli.test_cli import campus_cli as cloud_cli  # pylint: disable=unused-import
 from tests.core.test_cloud import (
@@ -13,6 +15,13 @@ from tests.core.test_cloud import (
     add_dirents,
     add_share_page,
     dir_row,
+)
+from tests.core.test_campus_catalog import (
+    PAGE1_URL,
+    PAGE2_URL,
+    ROWS_PAGE1,
+    ROWS_PAGE2,
+    catalog_html,
 )
 
 
@@ -132,3 +141,54 @@ class TestCloudMountManual:
             f"https://cloud.tsinghua.edu.cn/d/{TOKEN}/",
             "--course", "1")
         assert code == 2 and "--only" in err
+
+
+@pytest.fixture()
+def catalog_cli(tmp_path, monkeypatch):
+    """名录 CLI 隔离: 会话/名录路径, 预写已登录会话 (learn_cli 同款)."""
+    transport = MemoryTransport()
+    monkeypatch.setattr("shuimu.core.pluginman.default_plugins_state_path",
+                        lambda: str(tmp_path / "plugins.yaml"))
+    monkeypatch.setattr("shuimu.core.pluginman.external_plugins_dir",
+                        lambda: str(tmp_path / "ext-plugins"))
+    monkeypatch.setattr("shuimu.core.controller.default_campus_session_path",
+                        lambda: str(tmp_path / "campus-session.json"))
+    monkeypatch.setattr(
+        "shuimu.core.controller.default_campus_fingerprint_path",
+        lambda: str(tmp_path / "campus-fingerprint"))
+    monkeypatch.setattr(
+        "shuimu.core.campus_actions.default_course_catalog_path",
+        lambda: str(tmp_path / "course-catalog.yaml"))
+    monkeypatch.setattr("shuimu.core.controller.UrllibTransport",
+                        lambda: transport)
+    with open(tmp_path / "campus-session.json", "w",
+              encoding="utf-8") as f:
+        json.dump({"username": "u", "cookies": {}}, f)
+    return transport
+
+
+class TestCampusCatalogCommands:
+    """campus-catalog / campus-catalog-refresh (2026-11-28)."""
+
+    @pytest.mark.usefixtures("catalog_cli")
+    def test_catalog_status_without_file(self, capsys, db):
+        """无缓存: 提示未生成, 退出 0."""
+        code, out, err = _run(capsys, db, "campus-catalog")
+        assert code == 0, err
+        assert "未生成" in out
+
+    def test_catalog_refresh_flow(self, capsys, db, catalog_cli):
+        """刷新指定学期: 落缓存, 状态可查 (假 transport 两页)."""
+        assert catalog_cli is not None
+        catalog_cli.add("GET", PAGE1_URL,
+                        content=catalog_html(ROWS_PAGE1).encode("gbk"))
+        catalog_cli.add("GET", PAGE2_URL,
+                        content=catalog_html(ROWS_PAGE2,
+                                             page=2).encode("gbk"))
+        _run(capsys, db, "plugin-enable", "campus", "--yes")
+        code, out, err = _run(capsys, db, "campus-catalog-refresh",
+                              "--semester", "2026-2027-1")
+        assert code == 0, err
+        assert "3 门" in out
+        code, out, _err = _run(capsys, db, "campus-catalog")
+        assert "2026-2027-1" in out and "3 门" in out

@@ -33,6 +33,7 @@ class FakeController:
         self.login_calls = []
         self.enabled_calls = []
         self.logout_calls = 0
+        self.catalog_refresh_calls = []
         self.plugins = SimpleNamespace(get=lambda pid: self.record)
 
     def campus_status(self, check=False):
@@ -71,6 +72,17 @@ class FakeController:
         self.logout_calls += 1
         self.logged_in = False
         return ActionResult(True, "已登出, 会话已清除", {})
+
+    def campus_catalog_status(self):
+        """名录状态替身."""
+        return ActionResult(True, "课程名录: 2026-2027-1 6000 门", {})
+
+    def campus_catalog_refresh(self, semesters=None, on_page=None):
+        """名录刷新替身: 记录入参并回放一次进度回调."""
+        self.catalog_refresh_calls.append((semesters,))
+        if on_page is not None:
+            on_page("2026-2027-1", 1, 305)
+        return ActionResult(True, "课程名录已更新: 2026-2027-1 6000 门", {})
 
     def set_plugin_enabled(self, plugin_id, enabled, confirm=None):
         """启用替身(与真 controller 一致: network 启用先过 confirm)."""
@@ -269,3 +281,21 @@ class TestRefreshRobustness:
         tab.refresh_button.click()
         assert warned and "XSRF" in warned[0][2]
         assert tab.refresh_button.isEnabled()  # 按钮恢复可点
+
+
+class TestCatalogBlock:
+    """已登录页的课程名录区块 (2026-11-28)."""
+
+    def test_logged_page_shows_catalog_status(self, qtbot):
+        """已登录页显示名录状态行."""
+        tab = make_tab(qtbot, FakeController(status="ok", logged_in=True))
+        assert "6000 门" in tab.catalog_label.text()
+
+    def test_refresh_button_calls_action(self, qtbot):
+        """刷新按钮: 调名录刷新动作, 进度与结果入标签, 按钮恢复."""
+        ctl = FakeController(status="ok", logged_in=True)
+        tab = make_tab(qtbot, ctl)
+        tab.catalog_refresh_button.click()
+        assert ctl.catalog_refresh_calls == [(None,)]
+        assert "已更新" in tab.catalog_label.text()
+        assert tab.catalog_refresh_button.isEnabled()

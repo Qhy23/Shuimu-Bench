@@ -5,9 +5,9 @@ import json
 import pytest
 
 from shuimu.core.campus_net import MemoryTransport, TransportError
-from shuimu.core.controller import Controller
-from shuimu.core.storage import Storage
+from shuimu.core.campus_catalog import merge_semester, save_catalog
 from shuimu.core.cloud import file_download_url
+from tests.core.controllers import make_isolated_controller
 from tests.core.test_cloud import (
     CLOUD_ORIGIN,
     SHARE_URL,
@@ -67,14 +67,9 @@ def ctl_cloud(tmp_path, monkeypatch):
         lambda: str(tmp_path / "campus-fingerprint"))
     write_stub_plugin(tmp_path)
     transport = MemoryTransport()
-    storage = Storage(str(tmp_path / "ctl.db"))
-    controller = Controller(
-        storage, schedule_path=str(tmp_path / "s.yaml"),
-        links_path=str(tmp_path / "links.yaml"),
-        plugins_state_path=str(tmp_path / "plugins.yaml"),
-        external_plugins_dir=str(tmp_path / "ext-plugins"),
-        campus_session_path=str(tmp_path / "campus-session.json"),
-        campus_transport_factory=lambda: transport)
+    controller, storage = make_isolated_controller(
+        tmp_path, transport,
+        catalog_path=str(tmp_path / "course-catalog.yaml"))
     yield controller, transport, tmp_path
     storage.close()
 
@@ -435,3 +430,61 @@ class TestCloudDownload:
         controller.storage.set_course_real_dir(course_b["id"], "")
         result = controller.cloud_download(SHARE_URL, "/课程B资料/")
         assert not result.ok and "真实文件目录" in result.message
+
+
+class TestCloudBrowseWithCatalog:
+    """有课程名录缓存时的浏览三态 (2026-11-28)."""
+
+    TREE3 = {
+        "/": [dir_row("专业课")],
+        "/专业课/": [dir_row("课组一", parent="/专业课/")],
+        "/专业课/课组一/": [dir_row("核电子学", parent="/专业课/课组一/"),
+                      dir_row("核医学仪器与方法",
+                              parent="/专业课/课组一/")],
+    }
+
+    def _seed(self, ctl_cloud, with_catalog):
+        """三层树 + 本地课 核电子学; with_catalog 时写名录缓存."""
+        controller, transport, _tmp = ctl_cloud
+        enable_cloud(controller)
+        controller.storage.add_course("核电子学")
+        add_share_page(transport, title="三层库")
+        for path, rows in self.TREE3.items():
+            add_dirents(transport, rows,
+                        path=None if path == "/" else path)
+        if with_catalog:
+            catalog = merge_semester(
+                {"semesters": {}}, "2026-2027-1",
+                [{"dept": "工物系", "code": "1", "seq": "01",
+                  "name": "核医学仪器与方法", "credits": "2"}])
+            save_catalog(controller._course_catalog_path(), catalog)
+        return controller
+
+    def test_browse_recognizes_catalog_courses(self, ctl_cloud):
+        """名录命中: detail.recognized 带路径与名字, unmatched 收窄."""
+        controller = self._seed(ctl_cloud, with_catalog=True)
+        result = controller.cloud_browse(SHARE_URL)
+        assert result.ok
+        assert "识别为未建课程 1 个" in result.message
+        recognized = result.detail["recognized"]
+        assert recognized == [{"path": "/专业课/课组一/核医学仪器与方法/",
+                               "name": "核医学仪器与方法"}]
+        assert result.detail["unmatched"] == \
+            ["/专业课/", "/专业课/课组一/"]
+
+    def test_browse_without_catalog_stays_two_state(self, ctl_cloud):
+        """无名录: recognized 为空, 行为与旧两态一致."""
+        controller = self._seed(ctl_cloud, with_catalog=False)
+        result = controller.cloud_browse(SHARE_URL)
+        assert result.ok
+        assert result.detail["recognized"] == []
+
+    def test_mount_one_accepts_recognized_path(self, ctl_cloud):
+        """手动挂载接受识别为课程的目录路径."""
+        controller = self._seed(ctl_cloud, with_catalog=True)
+        course_id = controller.storage.add_course("目标课")
+        result = controller.cloud_mount_one(
+            SHARE_URL, "/专业课/课组一/核医学仪器与方法/",
+            course_id=course_id)
+        assert result.ok
+        assert "核医学仪器与方法 -> 目标课" in result.message
