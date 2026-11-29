@@ -927,6 +927,23 @@ def _save_history() -> None:
         pass
 
 
+def _split_repl_line(line: str, posix: bool = None) -> list:
+    """REPL 行分词: Windows 保留反斜杠路径(shlex POSIX 会当转义符吃掉).
+
+    Windows 用非 POSIX 模式并剥掉成对引号; posix 参数供单测覆盖两分支.
+    """
+    if posix is None:
+        posix = os.name != "nt"
+    if posix:
+        return shlex.split(line)
+    tokens = shlex.split(line, posix=False)
+    return [token[1:-1]
+            if len(token) >= 2 and token[0] == token[-1]
+            and token[0] in ("'", '"')
+            else token
+            for token in tokens]
+
+
 def repl(ctl: Controller) -> int:
     """交互模式: 一次启动, 逐行输入子命令; help 查看用法, exit/quit 退出.
 
@@ -950,7 +967,7 @@ def repl(ctl: Controller) -> int:
             parser.print_help()
             continue
         try:
-            args = parser.parse_args(shlex.split(line))
+            args = parser.parse_args(_split_repl_line(line))
         except SystemExit:
             continue  # argparse 解析失败时已打印错误, 不退出 REPL
         if getattr(args, "command", None):

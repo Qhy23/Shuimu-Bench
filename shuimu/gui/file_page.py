@@ -55,14 +55,24 @@ class FileSystemModel(QFileSystemModel):
         super().__init__(parent)
         self._cut_paths: set = set()
 
+    @staticmethod
+    def _key(path: str) -> str:
+        """路径比较键: 统一分隔符与大小写.
+
+        Qt 返回 `/` 分隔路径, Windows 下 pathlib 拼出 `\\`, 同一文件
+        必须命中同一键, 否则剪切置灰在 Windows 上失效.
+        """
+        return os.path.normcase(os.path.normpath(path))
+
     def set_cut_paths(self, paths: set) -> None:
         """更新置灰路径集合并通知视图重绘(选中/展开状态不受影响).
 
         仅对增删路径逐个发 dataChanged(合法索引), 不整模型广播.
         """
-        if paths == self._cut_paths:
+        normalized = {self._key(path) for path in paths}
+        if normalized == self._cut_paths:
             return
-        old, self._cut_paths = self._cut_paths, set(paths)
+        old, self._cut_paths = self._cut_paths, normalized
         for path in old | self._cut_paths:
             index = self.index(path)
             if index.isValid():
@@ -72,7 +82,7 @@ class FileSystemModel(QFileSystemModel):
 
     def is_cut(self, path: str) -> bool:
         """路径当前是否处于剪切置灰态(测试与页面查询用)."""
-        return path in self._cut_paths
+        return self._key(path) in self._cut_paths
 
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if (role == Qt.ItemDataRole.DecorationRole and index.column() == 0
@@ -80,7 +90,7 @@ class FileSystemModel(QFileSystemModel):
             return file_icons.file_type_icon(
                 self.filePath(index), size=16, failed=False)
         if (role == Qt.ItemDataRole.ForegroundRole
-                and self.filePath(index) in self._cut_paths):
+                and self.is_cut(self.filePath(index))):
             return QColor(theme.tokens().fg_dim)
         return super().data(index, role)
 

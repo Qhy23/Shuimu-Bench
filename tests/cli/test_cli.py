@@ -10,6 +10,7 @@ from copy import deepcopy
 import pytest
 
 from shuimu.cli import main
+from shuimu.cli.main import _split_repl_line
 from shuimu.core.campus import CHECK_URL, ROAM_FORM_URL
 from shuimu.core.learn import (
     LearnCourse,
@@ -262,6 +263,20 @@ class TestRepl:
             raise EOFError
         monkeypatch.setattr("builtins.input", raise_eof)
         assert main(["--db", db]) == 0
+
+    @pytest.mark.parametrize("line, expected", [
+        (r"rm C:\tmp\a.txt --yes", ["rm", r"C:\tmp\a.txt", "--yes"]),
+        (r'mv "C:\My Docs\a.txt" D:\dst',
+         ["mv", r"C:\My Docs\a.txt", r"D:\dst"]),
+    ])
+    def test_split_repl_line_windows_paths(self, line, expected):
+        """Windows 分支保留反斜杠, 引号内空格不拆词."""
+        assert _split_repl_line(line, posix=False) == expected
+
+    def test_split_repl_line_posix(self):
+        """POSIX 分支保持既有引号/转义语义."""
+        assert _split_repl_line('cp "a b.txt" dst', posix=True) == \
+            ["cp", "a b.txt", "dst"]
 
 
 class TestOrganizeCommand:

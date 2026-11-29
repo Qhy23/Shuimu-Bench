@@ -54,11 +54,13 @@ class TestCourseRealDir:
         assert not os.path.exists(os.path.join(_ws_root(),
                                                "同一门课", "x"))
 
-    def test_add_course_dir_failure_degrades(self, ctl, monkeypatch):
+    def test_add_course_dir_failure_degrades(self, ctl, tmp_path, monkeypatch):
         """管理区建盘失败: 课程仍建立, real_dir 留空."""
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x", encoding="utf-8")
         monkeypatch.setattr(
             "shuimu.core.controller.workspace_root_value",
-            lambda cfg: "/proc/no-such-place/courses")
+            lambda cfg: str(blocker / "courses"))
         result = ctl.add_course("无盘课程")
         assert result.ok and result.detail["real_dir"] == ""
         assert "文件目录" not in result.message
@@ -114,9 +116,11 @@ class TestRealDirBackfill:
         """管理区不可写: real_dir 保持空串, 下次启动重试."""
         monkeypatch.setattr("shuimu.core.controller.template_links_path",
                             lambda: str(tmp_path / "no-template.yaml"))
+        blocker = tmp_path / "blocker"
+        blocker.write_text("x", encoding="utf-8")
         monkeypatch.setattr(
             "shuimu.core.controller.workspace_root_value",
-            lambda cfg: "/proc/no-such/courses")
+            lambda cfg: str(blocker / "courses"))
         storage = Storage(str(tmp_path / "bf2.db"))
         controller = Controller(
             storage, schedule_path=str(tmp_path / "s2.yaml"),
