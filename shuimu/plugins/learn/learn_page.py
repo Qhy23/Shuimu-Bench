@@ -1,4 +1,4 @@
-"""中栏"学堂"页签: 插件启用引导 / 校园登录引导 / 课程-作业-课件-公告.
+"""中栏"学堂"页签: 插件启用引导 / 校园登录引导 / 课程-公告-课件-作业.
 
 数据全部经 controller.learn_* 动作; 构造与页签切换零联网(只读缓存与
 会话文件). 刷新/下载为同步调用, 按课推进经 on_progress 更新进度文本
@@ -78,7 +78,7 @@ class HomeworkDetailDialog(QDialog):
 
 
 class LearnPage(QWidget):
-    """中栏学堂页: 三态 + 课程/作业/课件/公告浏览与下载."""
+    """中栏学堂页: 三态 + 课程/公告/课件/作业浏览与下载."""
 
     status_message = Signal(str)
     campus_requested = Signal()
@@ -173,9 +173,11 @@ class LearnPage(QWidget):
         splitter.addWidget(self.course_list)
 
         self.detail_tabs = QTabWidget()
-        self._build_homework_tab()
-        self._build_files_tab()
+        # 展示顺序 公告/课件/作业, 默认停在公告 (2026-11-29 新问题5:
+        # 原作业在首, 打开即作业页; QTabWidget 默认选第 0 个)
         self._build_notices_tab()
+        self._build_files_tab()
+        self._build_homework_tab()
         splitter.addWidget(self.detail_tabs)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 3)
@@ -183,7 +185,7 @@ class LearnPage(QWidget):
         self.stack.addWidget(page)
 
     def _build_homework_tab(self) -> None:
-        """子页 1: 作业三态树 + 底部按钮."""
+        """子页 3: 作业三态树 + 底部按钮."""
         container = QWidget()
         column = QVBoxLayout(container)
         column.setContentsMargins(0, 0, 0, 0)
@@ -207,7 +209,7 @@ class LearnPage(QWidget):
         self.detail_tabs.addTab(container, "作业")
 
     def _build_files_tab(self) -> None:
-        """子页 2: 课件列表 + 下载按钮."""
+        """子页 2: 课件列表 + 下载按钮 (位置不变, 注释序随展示顺序)."""
         container = QWidget()
         column = QVBoxLayout(container)
         column.setContentsMargins(0, 0, 0, 0)
@@ -222,7 +224,7 @@ class LearnPage(QWidget):
         self.detail_tabs.addTab(container, "课件")
 
     def _build_notices_tab(self) -> None:
-        """子页 3: 公告列表 + 正文 + 附件按钮."""
+        """子页 1: 公告列表 + 正文 + 附件按钮."""
         container = QWidget()
         column = QVBoxLayout(container)
         column.setContentsMargins(0, 0, 0, 0)

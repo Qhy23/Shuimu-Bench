@@ -151,6 +151,17 @@ class TestStates:
 class TestReload:
     """缓存装载."""
 
+    def test_detail_tab_order_notices_first(self, qtbot, tmp_path):
+        """展示顺序 公告/课件/作业, 默认停在公告 (2026-11-29 新问题5)."""
+        page, _ctl, storage = make_page(qtbot, tmp_path)
+        seed(storage)
+        page.reload()
+        tabs = page.detail_tabs
+        assert [tabs.tabText(i) for i in range(tabs.count())] == \
+            ["公告", "课件", "作业"]
+        assert tabs.currentIndex() == 0
+        storage.close()
+
     def test_courses_homework_files_notices(self, qtbot, tmp_path):
         """课程关联标记/作业三分组/课件公告列表."""
         page, _ctl, storage = make_page(qtbot, tmp_path)
