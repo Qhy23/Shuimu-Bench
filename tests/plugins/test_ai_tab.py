@@ -69,11 +69,13 @@ class FakeAiController:
 
     def ai_ask(self, question, course_ids=None, resource_ids=None,
                include_learn=False, session_id=None, stream=False,
-               on_delta=None, think=False, on_thinking=None):
+               on_delta=None, think=False, on_thinking=None,
+               web_search=False):
         """问答替身: 思考(勾选时)与回答流式回调, 落一条会话."""
         del resource_ids, stream
         self.ask_calls.append((question, list(course_ids or []),
-                               include_learn, session_id, think))
+                               include_learn, session_id, think,
+                               web_search))
         if think and on_thinking is not None:
             on_thinking(getattr(self, "ask_thinking_text", "先想想"))
         answer = getattr(self, "ask_answer", "第一段第二段")
@@ -622,3 +624,22 @@ class TestChatActions:
         widget._clear_history()
         assert ctl.cleared == 1
         assert widget.chat_browser.toPlainText() == ""
+
+
+class TestWebCheck:
+    """联网勾选 (2026-11-28): 与思考勾选同款会话级开关."""
+
+    def test_default_off(self, tab):
+        """默认不勾: web_search 透传 False."""
+        widget, ctl = tab
+        widget.input_edit.setPlainText("总结这个链接 https://a.example/x")
+        widget._send()
+        assert ctl.ask_calls[0][5] is False
+
+    def test_checked_passthrough(self, tab):
+        """勾选联网: web_search 透传 True."""
+        widget, ctl = tab
+        widget.web_check.setChecked(True)
+        widget.input_edit.setPlainText("总结这个链接 https://a.example/x")
+        widget._send()
+        assert ctl.ask_calls[0][5] is True

@@ -100,16 +100,25 @@ def extract_text(path: str, limit_chars: int,
 def build_context(storage, course_ids=None, resource_ids=None,
                   include_learn=False, budget: int = 60000,
                   per_file_limit: int = 20000,
-                  max_pdf_pages: int = 30) -> ContextResult:
+                  max_pdf_pages: int = 30, link_fetch=None,
+                  extra_entries=None) -> ContextResult:
     """把勾选的课程资源与学堂缓存拼装为模型上下文.
 
     枚举顺序: resource_ids 显式条目 -> course_ids 各课资源(登记序,
-    kind=dir 历史行跳过) -> 学堂缓存(关联课程的公告与作业描述).
-    预算先到先得: 每条目上限 min(per_file_limit, 剩余总预算), 预算
-    满后余条目 skipped"总预算已满"(仍列名告知).
+    kind=dir 历史行跳过) -> 学堂缓存(关联课程的公告与作业描述) ->
+    extra_entries(调用方预抓的问题链接等). 预算先到先得: 每条目上限
+    min(per_file_limit, 剩余总预算), 预算满后余条目 skipped"总预算
+    已满"(仍列名告知).
+
+    link_fetch 为注入的抓取回调 (url) -> (text, error): 给定时
+    kind=link 资源经其抓取正文(成功条目 kind 记 "web"), 未给定时
+    维持只注入 "链接: URL" 一行字的旧行为. 本模块自身零网络, 抓取
+    由调用方(AI 联网模式)注入.
     """
     entries = _collect_entries(storage, course_ids, resource_ids,
-                               include_learn, max_pdf_pages)
+                               include_learn, max_pdf_pages,
+                               link_fetch) + \
+        [tuple(entry) for entry in (extra_entries or [])]
     items = []
     chunks = []
     remaining = budget
@@ -140,11 +149,12 @@ def build_context(storage, course_ids=None, resource_ids=None,
 
 
 def _collect_entries(storage, course_ids, resource_ids,
-                     include_learn, max_pdf_pages) -> list:
+                     include_learn, max_pdf_pages, link_fetch=None) -> list:
     """枚举全部条目 -> [(source, kind, label, text, error), ...].
 
-    text/error 恰一非空: file 类经 extract_text, link 类为 URL 文本行,
-    学堂条目经 html_to_text; error 条目仍保留(列名告知).
+    text/error 恰一非空: file 类经 extract_text, link 类为 URL 文本行
+    (link_fetch 给定时改抓正文, 成功条目 kind 记 "web"), 学堂条目经
+    html_to_text; error 条目仍保留(列名告知).
     """
     entries = []
     for rid in resource_ids or []:
@@ -154,7 +164,8 @@ def _collect_entries(storage, course_ids, resource_ids,
                             "资源不存在"))
             continue
         source = _course_label(storage, row["course_id"])
-        entries.append(_resource_entry(source, row, max_pdf_pages))
+        entries.append(
+            _resource_entry(source, row, max_pdf_pages, link_fetch))
     for cid in course_ids or []:
         course = storage.get_course(cid)
         if course is None:
@@ -162,21 +173,29 @@ def _collect_entries(storage, course_ids, resource_ids,
             continue
         source = course["name"]
         for row in storage.list_resources(cid):
-            entries.append(_resource_entry(source, row, max_pdf_pages))
+            entries.append(
+                _resource_entry(source, row, max_pdf_pages, link_fetch))
         if include_learn:
             entries.extend(_learn_entries(storage, cid))
     return entries
 
 
-def _resource_entry(source: str, row, max_pdf_pages: int) -> tuple:
-    """单条资源行 -> 条目; kind=dir 跳过, link 为 URL 文本行."""
+def _resource_entry(source: str, row, max_pdf_pages: int,
+                    link_fetch=None) -> tuple:
+    """单条资源行 -> 条目; kind=dir 跳过, link 见 link_fetch."""
     label = row["display_name"] or os.path.basename(
         row["path_or_url"].rstrip("/")) or row["path_or_url"]
     kind = row["kind"]
     if kind == "dir":
         return (source, "dir", label, "", "目录索引不纳入")
     if kind == "link":
-        return (source, "link", label, f"链接: {row['path_or_url']}", "")
+        url = row["path_or_url"]
+        if link_fetch is None:
+            return (source, "link", label, f"链接: {url}", "")
+        text, error = link_fetch(url)
+        if error:
+            return (source, "link", label, "", error)
+        return (source, "web", label, text, "")
     text, error = extract_text(row["path_or_url"], _EXTRACT_LIMIT,
                                max_pdf_pages)
     return (source, "file", label, text, error)

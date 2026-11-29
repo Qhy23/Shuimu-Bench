@@ -16,6 +16,7 @@ from shuimu.core.ai import (
     AiError,
 )
 from shuimu.core.ai_context import build_context
+from shuimu.core.web_fetch import build_web_context
 
 SYSTEM_PROMPT = ("你是水木工作台里的课程学习助手. 请依据下面提供的课程资料"
                  "回答问题; 资料不足以回答时如实说明.\n"
@@ -154,14 +155,17 @@ class AiActions:
     def ai_ask(self, question: str, course_ids=None, resource_ids=None,
                include_learn: bool = False, session_id=None,
                stream: bool = False, on_delta=None, think: bool = False,
-               on_thinking=None) -> ActionResult:
+               on_thinking=None, web_search: bool = False) -> ActionResult:
         """提问: 构建上下文 -> 取会话历史 -> 调模型 -> 历史落库, 留痕.
 
         think=True 请求深度思考, 思考增量经 on_thinking 回调, 全文进
         detail["thinking"]; 思考不持久化(历史回放不含, 与 CLI 工具同款).
-        留痕只记元数据(params: 问题前 60 字/课程 id/是否含学堂缓存;
-        detail: 模型/上下文统计/耗时/会话 id/tokens), 完整对话只进
-        ai_messages.
+        web_search=True 开联网模式: 问题里的链接(至多 3 条)与勾选课程
+        的链接资源(至多 5 条)宿主侧抓取正文入上下文, 请求体带联网搜索
+        工具(模型自行决定何时搜索, 见 core/ai.py 常量区; 与 think 同开
+        时联网优先不请求思考). 留痕只记元数据(params: 问题前 60 字/
+        课程 id/是否含学堂缓存/是否联网; detail: 模型/上下文统计/耗时/
+        会话 id/tokens/联网抓取条目名), 完整对话只进 ai_messages.
         """
         gate = self._ai_gate()
         if gate is not None:
@@ -175,19 +179,19 @@ class AiActions:
             return ActionResult(False, str(exc), {"state": "config"})
         tuning = self._ai_tuning()
         started = time.time()
-        context = build_context(
-            self.storage, course_ids=course_ids, resource_ids=resource_ids,
-            include_learn=include_learn,
-            budget=int(tuning.get("max_context_chars", 60000)),
-            per_file_limit=int(tuning.get("per_file_chars", 20000)),
-            max_pdf_pages=int(tuning.get("max_pdf_pages", 30)))
+        context = build_web_context(
+            build_context, self.storage, question, web_search, tuning,
+            course_ids=course_ids, include_learn=include_learn,
+            resource_ids=resource_ids)
         messages = self._ai_messages(question, context.text, session_id)
         client = AiClient(config, self._ai_transport_factory())
         try:
             reply = client.chat(messages, stream=stream, on_delta=on_delta,
-                                think=think, on_thinking=on_thinking)
+                                think=think, on_thinking=on_thinking,
+                                web_search=web_search)
         except AiError as exc:
-            return self._ai_fail(exc, question, course_ids, include_learn)
+            return self._ai_fail(exc, question, course_ids, include_learn,
+                                 web_search)
         elapsed_ms = int((time.time() - started) * 1000)
         session_id = self.storage.ai_add_round(session_id, question,
                                                reply.content)
@@ -201,6 +205,10 @@ class AiActions:
             "session_id": session_id,
             "tokens": (reply.usage or {}).get("total_tokens"),
             "thought": bool(reply.thinking),
+            "web_search": bool(web_search),
+            "searched": bool(reply.web_searched),
+            "fetched": [item.label for item in context.items
+                        if item.kind == "web"],
         }
         if pruned:
             log_detail["pruned"] = pruned
@@ -208,7 +216,8 @@ class AiActions:
             "ai_ask",
             params={"question_head": question[:60],
                     "course_ids": list(course_ids or []),
-                    "with_learn": bool(include_learn)},
+                    "with_learn": bool(include_learn),
+                    "with_web": bool(web_search)},
             detail=log_detail)
         return ActionResult(True, "已回答",
                             {"answer": reply.content,
@@ -236,7 +245,7 @@ class AiActions:
         return messages
 
     def _ai_fail(self, exc: AiError, question: str, course_ids,
-                 include_learn: bool) -> ActionResult:
+                 include_learn: bool, web_search: bool = False) -> ActionResult:
         """运行失败转结果; 运行类失败留痕 status=failed(config 类不留)."""
         detail = {"state": exc.kind, "status_code": exc.status}
         if exc.kind != "config":
@@ -244,7 +253,8 @@ class AiActions:
                 "ai_ask", status="failed",
                 params={"question_head": question[:60],
                         "course_ids": list(course_ids or []),
-                        "with_learn": bool(include_learn)},
+                        "with_learn": bool(include_learn),
+                        "with_web": bool(web_search)},
                 detail={"error": exc.kind, "message": str(exc)[:200]})
         message = AI_ERROR_MESSAGES.get(
             exc.kind, f"AI 调用失败: {exc}")

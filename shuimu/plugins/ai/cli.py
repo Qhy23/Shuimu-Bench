@@ -26,6 +26,9 @@ def build_ai_subcommands(sub) -> None:
                        help="关闭流式, 等全部生成后一次性输出")
     p_ask.add_argument("--think", action="store_true",
                        help="深度思考(思考流打到 stderr, 回答仍走 stdout)")
+    p_ask.add_argument("--web", action="store_true",
+                       help="联网: 抓取问题与课程链接的正文入上下文,"
+                            " 并允许服务端联网搜索")
     p_cfg = sub.add_parser("ai-config", help="查看/保存 AI 配置")
     p_cfg.add_argument("--base-url", help="OpenAI 兼容服务地址")
     p_cfg.add_argument("--model", help="模型名")
@@ -67,7 +70,7 @@ def _ask(ctl: Controller, args) -> int:
     if args.no_stream:
         result = ctl.ai_ask(args.question, course_ids=course_ids,
                             include_learn=args.with_learn,
-                            think=args.think)
+                            think=args.think, web_search=args.web)
         if not result.ok:
             return _emit(result)
         if result.detail.get("thinking"):
@@ -77,7 +80,7 @@ def _ask(ctl: Controller, args) -> int:
     else:
         result = ctl.ai_ask(args.question, course_ids=course_ids,
                             include_learn=args.with_learn, stream=True,
-                            think=args.think,
+                            think=args.think, web_search=args.web,
                             on_thinking=on_thinking,
                             on_delta=lambda piece: print(
                                 piece, end="", flush=True))

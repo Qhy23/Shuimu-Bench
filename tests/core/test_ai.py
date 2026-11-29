@@ -623,3 +623,109 @@ class TestThinking:
         assert reply.content == "答"
         assert reply.thinking == "思"
         assert thoughts == ["思"] and pieces == ["答"]
+
+
+class TestWebSearch:
+    """联网搜索工具的请求体与响应推断 (2026-11-28)."""
+
+    def test_openai_web_search_request_body(self):
+        """OpenAI 分支: 智谱端点带 tools, 默认不带."""
+        zhipu = AiConfig(base_url="https://open.bigmodel.cn/api/paas/v4",
+                         api_key="sk", model="glm-5.3")
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_chat_payload())
+        AiClient(zhipu, transport).chat(MESSAGES, web_search=True)
+        body = transport.requests[0][2]
+        assert body["tools"] == [{"type": "web_search",
+                                  "web_search": {"enable": True}}]
+        transport2 = MemoryAiTransport()
+        transport2.add_json(payload=_chat_payload())
+        AiClient(zhipu, transport2).chat(MESSAGES)
+        assert "tools" not in transport2.requests[0][2]
+
+    def test_openai_web_search_zhipu_only(self):
+        """非智谱端点(标准 OpenAI 兼容)不发 tools(实测 DeepSeek 400)."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_chat_payload())
+        _client(transport).chat(MESSAGES, web_search=True)
+        assert "tools" not in transport.requests[0][2]
+
+    def test_anthropic_web_search_request_body(self):
+        """Anthropic 分支: 带 web_search server tool."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_anthropic_payload())
+        AiClient(_anthropic_config(), transport).chat(
+            MESSAGES, web_search=True)
+        body = transport.requests[0][2]
+        assert body["tools"] == [{"type": "web_search_20250305",
+                                  "name": "web_search"}]
+        assert body["max_tokens"] == 4096
+
+    def test_anthropic_think_web_arbitration(self):
+        """think 与 web_search 同开: 联网优先, 不请求思考(实测同发 500)."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_anthropic_payload())
+        AiClient(_anthropic_config(), transport).chat(
+            MESSAGES, think=True, web_search=True)
+        body = transport.requests[0][2]
+        assert "thinking" not in body
+        assert "tools" in body
+        assert body["max_tokens"] == 4096   # 未放大到思考档
+
+    def test_anthropic_nonstream_server_tool_blocks(self):
+        """非流式: server_tool_use 块不进正文, 仅推断 web_searched."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload={
+            "type": "message", "role": "assistant", "model": "glm-5.3",
+            "content": [
+                {"type": "server_tool_use", "id": "srv1",
+                 "name": "web_search", "input": {}},
+                {"type": "web_search_tool_result", "tool_use_id": "srv1",
+                 "content": []},
+                {"type": "text", "text": "答"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 3}})
+        reply = AiClient(_anthropic_config(), transport).chat(
+            MESSAGES, web_search=True)
+        assert reply.content == "答"
+        assert reply.web_searched is True
+
+    def test_anthropic_nonstream_no_search_flag(self):
+        """纯 text 响应: web_searched 为 False."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_anthropic_payload())
+        reply = AiClient(_anthropic_config(), transport).chat(
+            MESSAGES, web_search=True)
+        assert reply.content == "答案"
+        assert reply.web_searched is False
+
+    def test_anthropic_stream_server_tool_events(self):
+        """流式: content_block_start(server_tool_use) 推断, 只聚合文本."""
+        transport = MemoryAiTransport()
+        lines = []
+        lines += _anth_event({"type": "message_start", "message": {
+            "model": "glm-5.3", "usage": {"input_tokens": 5}}})
+        lines += _anth_event({"type": "content_block_start", "index": 0,
+                              "content_block": {"type": "server_tool_use",
+                                                "id": "srv1",
+                                                "name": "web_search"}})
+        lines += _anth_event({
+            "type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta",
+                      "partial_json": '{"query": "头条"}'}})
+        lines += _anth_event({"type": "content_block_start", "index": 1,
+                              "content_block": {"type": "text", "text": ""}})
+        lines += _anth_event({
+            "type": "content_block_delta", "index": 1,
+            "delta": {"type": "text_delta", "text": "答"}})
+        lines += _anth_event({"type": "message_delta", "delta": {
+            "stop_reason": "end_turn"}})
+        lines.append("data: [DONE]")
+        transport.add_stream(lines)
+        pieces = []
+        reply = AiClient(_anthropic_config(), transport).chat(
+            MESSAGES, stream=True, web_search=True,
+            on_delta=pieces.append)
+        assert reply.content == "答"
+        assert pieces == ["答"]
+        assert reply.web_searched is True

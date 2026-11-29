@@ -23,6 +23,7 @@ from shuimu.core.pluginapi import (
     make_report,
 )
 from shuimu.core.storage import Storage
+from shuimu.core.web_fetch import build_web_context
 
 ANSWER_DETAIL_LIMIT = 400   # finding.detail 上限(防全量回答间接入留痕)
 
@@ -86,7 +87,11 @@ def _status() -> PluginReport:
 
 
 def _ask(params: dict) -> PluginReport:
-    """单轮问答: 上下文 -> 非流式调用 -> 历史落库(通用通道无流式消费方)."""
+    """单轮问答: 上下文 -> 非流式调用 -> 历史落库(通用通道无流式消费方).
+
+    web_search=True 开联网模式(与 controller.ai_ask 同款编排): 问题
+    链接预抓 + 课程 link 资源经限流回调抓正文 + 请求体带搜索工具.
+    """
     question = (params.get("question") or "").strip()
     if not question:
         return make_report(
@@ -106,14 +111,13 @@ def _ask(params: dict) -> PluginReport:
     tuning = load_config().get("ai", {})
     timeout = int(tuning.get("timeout_seconds", 120))
     course_ids = [params["course_id"]] if params.get("course_id") else None
+    web_search = bool(params.get("web_search"))
     storage = _storage()
     try:
-        context = build_context(
-            storage, course_ids=course_ids,
-            include_learn=bool(params.get("with_learn")),
-            budget=int(tuning.get("max_context_chars", 60000)),
-            per_file_limit=int(tuning.get("per_file_chars", 20000)),
-            max_pdf_pages=int(tuning.get("max_pdf_pages", 30)))
+        context = build_web_context(
+            build_context, storage, question, web_search, tuning,
+            course_ids=course_ids,
+            include_learn=bool(params.get("with_learn")))
         messages = []
         if context.text:
             messages.append({"role": "system",
@@ -121,7 +125,8 @@ def _ask(params: dict) -> PluginReport:
         messages.append({"role": "user", "content": question})
         client = AiClient(AiConfig(base_url, api_key, model, timeout),
                           _transport_factory())
-        reply = client.chat(messages, think=bool(params.get("think")))
+        reply = client.chat(messages, think=bool(params.get("think")),
+                            web_search=web_search)
         storage.ai_add_round(None, question, reply.content)
         storage.ai_prune_history(int(tuning.get("keep_messages", 200)))
     except AiError as exc:

@@ -36,6 +36,19 @@ ANTHROPIC_MAX_TOKENS = 4096           # Anthropic 协议 max_tokens 必填
 THINKING_BUDGET = 2000                 # 深度思考的思考 token 预算
 ANTHROPIC_THINKING_MAX_TOKENS = 8192   # thinking 时 max_tokens 须大于预算
 ANTHROPIC_MARK = "/anthropic"         # base_url 含此片段则走 Anthropic 协议
+# 联网搜索工具的请求体形态 (2026-11-28 真实端点探针校准,
+# test/workspace/web_search_probe.py, 变更只改此处):
+# - Anthropic 分支: web_search server tool, 智谱 /api/anthropic 实测
+#   非流式/流式均可用; 但 thinking 与 tools 同发服务端 500, 联网优先
+#   (同开时不请求思考);
+# - OpenAI 兼容分支: 智谱私有的 web_search 伪工具, 仅智谱端点接受
+#   (DeepSeek 等标准 OpenAI 兼容服务 400 拒绝: tools[0].type invalid),
+#   故按 base_url 含智谱主机名门控, 其余端点不发 tools.
+ZHIPU_MARK = "open.bigmodel.cn"
+OPENAI_WEB_SEARCH_TOOL = {"type": "web_search",
+                          "web_search": {"enable": True}}
+ANTHROPIC_WEB_SEARCH_TOOL = {"type": "web_search_20250305",
+                             "name": "web_search"}
 
 
 class AiError(Exception):
@@ -70,7 +83,9 @@ class AiConfig:
 class AiReply:
     """一轮对话的结果; thinking 为思考文本(未请求或服务端未给则为空).
 
-    流式时 usage 可能为空 dict(服务端未回传).
+    流式时 usage 可能为空 dict(服务端未回传). web_searched 为服务端
+    确实调用了搜索工具的推断标志(Anthropic 分支经 server_tool_use 块/
+    事件推断; OpenAI 兼容分支不推断, 恒为 False).
     """
 
     content: str
@@ -78,6 +93,7 @@ class AiReply:
     usage: dict = field(default_factory=dict)
     model: str = ""
     thinking: str = ""
+    web_searched: bool = False
 
 
 @dataclass
@@ -340,22 +356,27 @@ class AiClient:
 
     def chat(self, messages: list, stream: bool = False,
              on_delta=None, think: bool = False,
-             on_thinking=None) -> AiReply:
+             on_thinking=None, web_search: bool = False) -> AiReply:
         """一轮对话. messages 为 [{'role','content'}, ...].
 
         stream=True 时逐 data: 载荷调 on_delta(增量文本)并聚合全文,
         on_delta 为 None 也照常聚合. think=True 请求深度思考: Anthropic
         协议带 thinking 参数, OpenAI 协议不特殊传参(reasoning 模型会
         自行输出); 思考增量经 on_thinking 回调, 全文入 AiReply.thinking.
-        网络层故障与非法响应统一转 AiError.
+        web_search=True 请求体带联网搜索工具(模型自行决定何时搜索,
+        搜索到的页面由服务端访问, 形态见模块常量区); 与 think 同开时
+        Anthropic 分支联网优先(不请求思考), OpenAI 兼容分支仅智谱端点
+        发送该工具. 网络层故障与非法响应统一转 AiError.
         """
         if not self._config.base_url or not self._config.model:
             raise AiError("config", "base_url 与 model 未配置")
         if self._protocol == "anthropic":
             return self._chat_anthropic(messages, stream, on_delta,
-                                        think, on_thinking)
+                                        think, on_thinking, web_search)
         body = {"model": self._config.model, "messages": messages,
                 "stream": bool(stream)}
+        if web_search and ZHIPU_MARK in self._config.base_url:
+            body["tools"] = [dict(OPENAI_WEB_SEARCH_TOOL)]
         if stream:
             return self._chat_stream(body, on_delta, on_thinking)
         response = self._post_json(body)
@@ -381,23 +402,32 @@ class AiClient:
 
     def _chat_anthropic(self, messages: list, stream: bool,
                         on_delta, think: bool = False,
-                        on_thinking=None) -> AiReply:
+                        on_thinking=None,
+                        web_search: bool = False) -> AiReply:
         """Anthropic 协议一轮对话: system 抽为顶层参数, max_tokens 必填.
 
         think=True 时请求深度思考(thinking 参数, 预算 THINKING_BUDGET,
         max_tokens 相应放大到大于预算), 思考增量经 on_thinking 回调.
+        web_search=True 时带 web_search server tool; 服务端搜索产生的
+        server_tool_use/web_search_tool_result 块不参与正文, 仅用于
+        推断 AiReply.web_searched. think 与 web_search 同开时**联网优先**:
+        智谱 /api/anthropic 实测 thinking+tools 同发服务端 500, 故此种
+        组合不请求思考 (OpenAI 兼容分支无 thinking 参数, 无此冲突).
         """
         system, rest = _split_system(messages)
-        max_tokens = ANTHROPIC_THINKING_MAX_TOKENS if think \
+        use_think = think and not web_search
+        max_tokens = ANTHROPIC_THINKING_MAX_TOKENS if use_think \
             else ANTHROPIC_MAX_TOKENS
         body = {"model": self._config.model,
                 "max_tokens": max_tokens,
                 "messages": rest, "stream": bool(stream)}
         if system:
             body["system"] = system
-        if think:
+        if use_think:
             body["thinking"] = {"type": "enabled",
                                 "budget_tokens": THINKING_BUDGET}
+        if web_search:
+            body["tools"] = [dict(ANTHROPIC_WEB_SEARCH_TOOL)]
         if stream:
             return self._chat_anthropic_stream(body, on_delta, on_thinking)
         response = self._post_json_anthropic(body)
@@ -412,13 +442,18 @@ class AiClient:
         thinking = "".join(
             block.get("thinking", "") for block in blocks
             if isinstance(block, dict) and block.get("type") == "thinking")
+        web_searched = any(
+            isinstance(block, dict) and block.get("type") in
+            ("server_tool_use", "web_search_tool_result")
+            for block in blocks)
         raw_usage = data.get("usage") if isinstance(
             data.get("usage"), dict) else {}
         finish = data.get("stop_reason")
         return AiReply(content=content,
                        finish_reason=finish if isinstance(finish, str) else "",
                        usage=_anthropic_usage(raw_usage),
-                       model=self._echo_model(data), thinking=thinking)
+                       model=self._echo_model(data), thinking=thinking,
+                       web_searched=web_searched)
 
     def _chat_anthropic_stream(self, body: dict, on_delta,
                                 on_thinking=None) -> AiReply:
@@ -436,6 +471,7 @@ class AiClient:
         finish = ""
         usage = {}
         model = ""
+        web_searched = False
         for payload in iter_sse_data(response.lines):
             try:
                 data = json.loads(payload)
@@ -456,6 +492,11 @@ class AiClient:
                     thoughts.append(thought)
                     if on_thinking is not None:
                         on_thinking(thought)
+            elif kind == "content_block_start":
+                block = data.get("content_block")
+                if isinstance(block, dict) and \
+                        block.get("type") == "server_tool_use":
+                    web_searched = True
             elif kind == "message_delta":
                 delta = data.get("delta")
                 if isinstance(delta, dict) and isinstance(
@@ -472,7 +513,8 @@ class AiClient:
         return AiReply(content="".join(parts), finish_reason=finish,
                        usage=_anthropic_usage(usage),
                        model=model or self._config.model,
-                       thinking="".join(thoughts))
+                       thinking="".join(thoughts),
+                       web_searched=web_searched)
 
     def _post_json_anthropic(self, body: dict) -> HttpResponse:
         try:

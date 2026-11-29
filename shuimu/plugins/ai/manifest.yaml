@@ -36,6 +36,11 @@ params:
     label: 深度思考
     default: false
     help: 回答前先深度思考(更慢, 消耗更多 tokens)
+  - name: web_search
+    type: bool
+    label: 联网
+    default: false
+    help: 开启后抓取问题与课程链接的正文入上下文, 并允许服务端联网搜索
   - name: api_key
     type: secret
     label: API Key

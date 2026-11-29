@@ -203,3 +203,41 @@ class TestAiHistoryClear:
         assert code == 0 and "已清除" in out
         code, out, _err = run(capsys, db, "ai-history")
         assert "还没有对话" in out
+
+    def test_ask_web_flag(self, capsys, tmp_path, ai_cli, monkeypatch):
+        """--web: 智谱端点 body 带 tools, 问题链接抓取入上下文."""
+        db = str(tmp_path / "t.db")
+        configure(capsys, tmp_path)
+        AiConfigStore(str(tmp_path / "ai-config.json")).save(
+            {"base_url": "https://open.bigmodel.cn/api/paas/v4",
+             "model": "glm-5.3", "api_key": "k"})
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            lambda url: (f"正文({url})", ""))
+        add_ok_stream(ai_cli)
+        code, _out, err = run(capsys, db, "ai-ask",
+                              "总结 https://example.com/q", "--web")
+        assert code == 0
+        body = ai_cli.requests[0][2]
+        assert body["tools"] == [{"type": "web_search",
+                                  "web_search": {"enable": True}}]
+        assert "正文(https://example.com/q)" in body["messages"][0]["content"]
+        assert "上下文" in err
+
+    def test_ask_web_default_off(self, capsys, tmp_path, ai_cli,
+                                 monkeypatch):
+        """默认不带 --web: 零抓取且 body 无 tools."""
+        db = str(tmp_path / "t.db")
+        configure(capsys, tmp_path)
+        calls = []
+
+        def fake_fetch(url):
+            calls.append(url)
+            return "正文", ""
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            fake_fetch)
+        add_ok_stream(ai_cli)
+        code, _out, _err = run(capsys, db, "ai-ask",
+                               "总结 https://example.com/q")
+        assert code == 0
+        assert "tools" not in ai_cli.requests[0][2]
+        assert not calls

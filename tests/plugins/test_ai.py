@@ -252,3 +252,44 @@ class TestRunPluginChannel:
         assert json.loads(logged).get("secret_params") == ["api_key"]
         assert json.loads(logged).get("api_key") is None
         storage.close()
+
+
+class TestAskWeb:
+    """ask 动作的联网模式 (2026-11-28)."""
+
+    def test_ask_web_search_true(self, env, monkeypatch):
+        """web_search=true: 智谱端点 body 带 tools, 问题链接抓取入上下文."""
+        transport, _db, config_path = env
+        AiConfigStore(config_path).save({
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "model": "glm-5.3"})
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            lambda url: (f"正文({url})", ""))
+        _ok_reply(transport, "答")
+        report = ai_plugin.run(_job({
+            "action": "ask", "question": "总结 https://example.com/q",
+            "web_search": "true"}))
+        assert report.ok
+        body = transport.requests[0][2]
+        assert body["tools"] == [{"type": "web_search",
+                                  "web_search": {"enable": True}}]
+        assert "正文(https://example.com/q)" in body["messages"][0]["content"]
+
+    def test_ask_web_default_off(self, env, monkeypatch):
+        """缺省 web_search: 零抓取, body 无 tools."""
+        transport, _db, config_path = env
+        AiConfigStore(config_path).save({
+            "base_url": "https://api.example.com/v1", "model": "m"})
+        calls = []
+
+        def fake_fetch(url):
+            calls.append(url)
+            return "正文", ""
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            fake_fetch)
+        _ok_reply(transport, "答")
+        report = ai_plugin.run(_job({
+            "action": "ask", "question": "总结 https://example.com/q"}))
+        assert report.ok
+        assert "tools" not in transport.requests[0][2]
+        assert not calls

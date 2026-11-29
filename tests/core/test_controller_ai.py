@@ -327,3 +327,141 @@ class TestAiHistory:
         rows = [row for row in controller.storage.list_operations()
                 if row["action"] == "ai_clear_history"]
         assert rows
+
+
+class TestAiAskWeb:
+    """联网模式全链路 (2026-11-28): 问题 URL 预抓 + link 资源抓取 + tools."""
+
+    def test_ask_web_full_path(self, ctl_ai, monkeypatch):
+        """开启: body 带 tools, 问题 URL 与 link 资源都抓取入上下文,
+        留痕含 with_web/web_search/searched/fetched."""
+        controller, transport, _tmp = ctl_ai
+        enable_ai(controller)
+        configure(controller,
+                  base_url="https://open.bigmodel.cn/api/paas/v4")
+        cid = controller.storage.ensure_default_course()
+        controller.storage.add_resource(cid, "link", "https://example.com/res",
+                                        display_name="资源页")
+        calls = []
+
+        def fake_fetch(url):
+            calls.append(url)
+            return f"正文({url})", ""
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            fake_fetch)
+        add_ok_reply(transport)
+        result = controller.ai_ask(
+            "总结 https://example.com/q 的要点", course_ids=[cid],
+            web_search=True)
+        assert result.ok
+        body = transport.requests[0][2]
+        assert body["tools"] == [{"type": "web_search",
+                                  "web_search": {"enable": True}}]
+        system = body["messages"][0]["content"]
+        assert "正文(https://example.com/q)" in system
+        assert "正文(https://example.com/res)" in system
+        kinds = [item["kind"] for item in result.detail["context_items"]]
+        assert kinds == ["web", "web"]
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "ai_ask"]
+        params = json.loads(ops[0]["params"])
+        detail = json.loads(ops[0]["detail"])
+        assert params["with_web"] is True
+        assert detail["web_search"] is True
+        assert detail["fetched"] == ["资源页", "https://example.com/q"]
+
+    def test_ask_web_off_zero_fetch(self, ctl_ai, monkeypatch):
+        """默认关: 零抓取, body 无 tools, link 资源仍一行字."""
+        controller, transport, _tmp = ctl_ai
+        enable_ai(controller)
+        configure(controller)
+        cid = controller.storage.ensure_default_course()
+        controller.storage.add_resource(cid, "link", "https://example.com/res",
+                                        display_name="资源页")
+        calls = []
+
+        def fake_fetch(url):
+            calls.append(url)
+            return "不该被抓", ""
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            fake_fetch)
+        add_ok_reply(transport)
+        result = controller.ai_ask(
+            "总结 https://example.com/q 的要点", course_ids=[cid])
+        assert result.ok
+        assert "tools" not in transport.requests[0][2]
+        assert not calls
+        assert "链接: https://example.com/res" in \
+            transport.requests[0][2]["messages"][0]["content"]
+        ops = [row for row in controller.storage.list_operations()
+               if row["action"] == "ai_ask"]
+        assert json.loads(ops[0]["params"])["with_web"] is False
+
+    def test_ask_question_urls_capped(self, ctl_ai, monkeypatch):
+        """问题里 4 个 URL 只抓前 3 条."""
+        controller, transport, _ = ctl_ai
+        enable_ai(controller)
+        configure(controller)
+        calls = []
+
+        def fake_fetch(url):
+            calls.append(url)
+            return "正文", ""
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            fake_fetch)
+        add_ok_reply(transport)
+        question = " ".join(f"https://example.com/{i}" for i in range(4))
+        result = controller.ai_ask(question, web_search=True)
+        assert result.ok
+        assert len(calls) == 3
+
+    def test_ask_link_fetch_capped(self, ctl_ai, monkeypatch):
+        """课程 6 条 link 资源: 至多抓 5 条, 第 6 条上限告知."""
+        controller, transport, _ = ctl_ai
+        enable_ai(controller)
+        configure(controller)
+        cid = controller.storage.ensure_default_course()
+        for index in range(6):
+            controller.storage.add_resource(
+                cid, "link", f"https://example.com/r{index}",
+                display_name=f"资源{index}")
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            lambda url: (f"正文({url})", ""))
+        add_ok_reply(transport)
+        result = controller.ai_ask("问题", course_ids=[cid],
+                                   web_search=True)
+        assert result.ok
+        items = result.detail["context_items"]
+        assert len(items) == 6
+        assert all(item["kind"] == "web" for item in items[:5])
+        assert items[5]["skipped"] == "联网抓取条数已达上限"
+
+    def test_ask_fetch_failure_not_fatal(self, ctl_ai, monkeypatch):
+        """抓取失败: 条目列名告知, 问答仍成功."""
+        controller, transport, _ = ctl_ai
+        enable_ai(controller)
+        configure(controller)
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            lambda url: ("", "抓取失败: 超时"))
+        add_ok_reply(transport)
+        result = controller.ai_ask("总结 https://example.com/q",
+                                   web_search=True)
+        assert result.ok
+        assert result.detail["context_items"][0]["skipped"] == \
+            "抓取失败: 超时"
+
+    def test_ask_web_think_anthropic(self, ctl_ai, monkeypatch):
+        """anthropic 端点 + think + web: 联网优先, body 含 tools 无 thinking."""
+        controller, transport, _ = ctl_ai
+        enable_ai(controller)
+        configure(controller, base_url="https://open.bigmodel.cn/api/anthropic")
+        monkeypatch.setattr("shuimu.core.web_fetch.fetch_url_text",
+                            lambda url: ("", "抓取失败: 超时"))
+        transport.add_json(payload={
+            "type": "message", "role": "assistant", "model": "test-model",
+            "content": [{"type": "text", "text": "答"}],
+            "stop_reason": "end_turn", "usage": {}})
+        result = controller.ai_ask("问题", think=True, web_search=True)
+        assert result.ok
+        body = transport.requests[0][2]
+        assert "tools" in body and "thinking" not in body

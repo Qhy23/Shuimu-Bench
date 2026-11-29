@@ -182,7 +182,7 @@ class _AskJob(QRunnable):
     """只执行 controller 动作, 不触碰任何 Qt 控件."""
 
     def __init__(self, ctl, question, course_ids, include_learn, session_id,
-                 think, controller_factory=None):
+                 think, web=False, controller_factory=None):
         super().__init__()
         self._ctl = ctl
         self._controller_factory = controller_factory
@@ -191,6 +191,7 @@ class _AskJob(QRunnable):
         self._include_learn = include_learn
         self._session_id = session_id
         self._think = think
+        self._web = web
         self.signals = _AskWorkerSignals()
         self._events = queue.Queue()
 
@@ -215,7 +216,7 @@ class _AskJob(QRunnable):
             result = ctl.ai_ask(
                 self._question, course_ids=self._course_ids,
                 include_learn=self._include_learn, session_id=self._session_id,
-                stream=True, think=self._think,
+                stream=True, think=self._think, web_search=self._web,
                 on_delta=lambda piece: self._events.put(("delta", piece)),
                 on_thinking=lambda piece: self._events.put(("thinking", piece)))
         except Exception as exc:  # pylint: disable=broad-exception-caught
@@ -253,6 +254,7 @@ class AiTab(QWidget):
         self.context_box = None
         self.learn_check = None
         self.think_check = None
+        self.web_check = None
         self.input_edit = None
         self.tokens_label = None
         self.send_button = None
@@ -380,6 +382,12 @@ class AiTab(QWidget):
         self.think_check = QCheckBox("思考")
         self.think_check.setToolTip("回答前先深度思考(更慢, 消耗更多 tokens)")
         context.addWidget(self.think_check)
+        self.web_check = QCheckBox("联网")
+        self.web_check.setToolTip(
+            "开启后: 问题里的链接(至多 3 条)与勾选课程的链接资源(至多"
+            " 5 条)自动抓取正文入上下文; 模型可联网搜索(经所配置的 AI"
+            " 服务, 部分端点可能不支持)")
+        context.addWidget(self.web_check)
         layout.addLayout(context)
         self.input_edit = QPlainTextEdit()
         self.input_edit.setObjectName("aiInput")
@@ -710,7 +718,8 @@ class AiTab(QWidget):
         self.history_button.setEnabled(False)
         self.status_label.setText(
             "正在整理附带资料..." if self._selected_course_ids()
-            or self.learn_check.isChecked() else "正在等待模型回复...")
+            or self.learn_check.isChecked()
+            or self.web_check.isChecked() else "正在等待模型回复...")
         cursor = self.chat_browser.textCursor()
         if self._rounds:
             self._append_html(cursor, "<p><br></p>")
@@ -726,7 +735,7 @@ class AiTab(QWidget):
         self._ask_job = _AskJob(
             self._ctl, question, self._selected_course_ids(),
             self.learn_check.isChecked(), self._session_id,
-            self.think_check.isChecked(),
+            self.think_check.isChecked(), self.web_check.isChecked(),
             controller_factory=getattr(self, "_worker_controller_factory", None))
         self._ask_job.signals.finished.connect(self._ask_finished)
         self._ask_timer.start()

@@ -307,3 +307,81 @@ class TestBuildContext:
         assert result.text == ""
         assert not result.items
         assert result.total_chars == 0
+
+
+class TestBuildContextWeb:
+    """联网模式下的 link 抓取与额外条目 (2026-11-28)."""
+
+    def test_link_fetch_none_keeps_url_line(self, tmp_path):
+        """link_fetch 未注入: link 资源维持 URL 文本行(回归)."""
+        storage, cid = _storage_with_course(tmp_path)
+        storage.add_resource(cid, "link", "https://example.com/a",
+                             display_name="主页")
+        result = build_context(storage, course_ids=[cid])
+        assert result.items[0].kind == "link"
+        assert result.items[0].chars > 0
+        assert "链接: https://example.com/a" in result.text
+
+    def test_link_fetch_success_marks_web(self, tmp_path):
+        """link_fetch 成功: 正文入块, kind 记 web."""
+        storage, cid = _storage_with_course(tmp_path)
+        storage.add_resource(cid, "link", "https://example.com/a",
+                             display_name="主页")
+        result = build_context(
+            storage, course_ids=[cid],
+            link_fetch=lambda url: (f"页面正文({url})", ""))
+        assert result.items[0].kind == "web"
+        assert result.items[0].chars == len("页面正文(https://example.com/a)")
+        assert "页面正文(https://example.com/a)" in result.text
+
+    def test_link_fetch_failure_skipped(self, tmp_path):
+        """link_fetch 失败: 列名告知, 不中断."""
+        storage, cid = _storage_with_course(tmp_path)
+        storage.add_resource(cid, "link", "https://example.com/a",
+                             display_name="主页")
+        result = build_context(
+            storage, course_ids=[cid],
+            link_fetch=lambda url: ("", "抓取失败: 超时"))
+        assert result.items[0].kind == "link"
+        assert result.items[0].skipped == "抓取失败: 超时"
+        assert "跳过: 抓取失败: 超时" in result.text
+
+    def test_link_fetch_truncated_by_per_file_limit(self, tmp_path):
+        """抓取正文超单条上限截断."""
+        storage, cid = _storage_with_course(tmp_path)
+        storage.add_resource(cid, "link", "https://example.com/a",
+                             display_name="主页")
+        result = build_context(
+            storage, course_ids=[cid], per_file_limit=10,
+            link_fetch=lambda url: ("长" * 100, ""))
+        assert result.items[0].chars == 10
+        assert result.items[0].truncated
+
+    def test_extra_entries_appended_after_course(self, tmp_path):
+        """extra_entries 拼在课程条目之后, 同一预算流水线."""
+        storage, cid = _storage_with_course(tmp_path)
+        note = tmp_path / "note.txt"
+        note.write_text("笔记", encoding="utf-8")
+        storage.add_resource(cid, "file", str(note))
+        result = build_context(
+            storage, course_ids=[cid],
+            extra_entries=[("问题链接", "web", "https://example.com/q",
+                            "问题页正文", ""),
+                           ("问题链接", "web", "https://example.com/bad",
+                            "", "页面无可提取文本")])
+        kinds = [item.kind for item in result.items]
+        assert kinds == ["file", "web", "web"]
+        assert result.items[1].label == "https://example.com/q"
+        assert "问题页正文" in result.text
+        assert result.items[2].skipped == "页面无可提取文本"
+
+    def test_extra_entries_budget_exhaustion(self, tmp_path):
+        """extra_entries 同受总预算约束."""
+        storage, cid = _storage_with_course(tmp_path)
+        note = tmp_path / "note.txt"
+        note.write_text("笔记", encoding="utf-8")
+        storage.add_resource(cid, "file", str(note))
+        result = build_context(
+            storage, course_ids=[cid], budget=2,
+            extra_entries=[("问题链接", "web", "u", "超预算正文", "")])
+        assert result.items[1].skipped == "总预算已满"
