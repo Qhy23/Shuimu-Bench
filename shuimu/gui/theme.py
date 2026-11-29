@@ -295,6 +295,11 @@ QComboBox, QDateEdit, QTimeEdit {{
     border-radius: {RADIUS};
     padding: {pad(3)} {pad(6)};
 }}
+QComboBox {{
+    /* QSS 上样式后 Qt 忽略 maxVisibleItems 而全量展开弹出列表,
+       此提示恢复短列表+滚动条 (2026-11-29 新问题6) */
+    combobox-popup: 0;
+}}
 QComboBox QAbstractItemView {{
     background-color: {tk.elevated};
     border: 1px solid {tk.border};

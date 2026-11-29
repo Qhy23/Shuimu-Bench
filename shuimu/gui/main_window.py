@@ -626,11 +626,9 @@ class MainWindow(QMainWindow):
 
     def _build_course_menu(self, item) -> QMenu:
         """构造右键菜单(与弹出分离, 便于测试); 操作全部整合于此.
-
-        空白: 新建课程/刷新(无课程语境, 不给课程内操作); 课程: 另加
-        新建目录/添加链接/设置文件目录/打开文件目录/删除课程;
-        文件夹: 新建子目录/添加链接/重命名/移动到/删除;
-        文件索引: 打开/定位/移动到/移除索引; 链接: 打开/移动到/移除索引.
+        空白: 新建课程/刷新; 课程: 新建目录/添加链接/文件目录/AI/删除;
+        文件夹: 新建子目录/添加链接/重命名/移动到/删除; 文件索引与
+        链接: 打开/定位(文件)/移动到/移除索引.
         """
         menu = QMenu(self.course_tree)
         if item is None:
@@ -648,6 +646,8 @@ class MainWindow(QMainWindow):
                            lambda: course_files.set_course_dir_flow(self, cid))
             menu.addAction("打开文件目录",
                            lambda: course_files.open_course_dir(self, cid))
+            menu.addAction("询问 AI...",
+                           lambda: course_files.ask_ai_about_course(self, cid))
             menu.addSeparator()
             menu.addAction("刷新", self.reload_courses)
             menu.addSeparator()

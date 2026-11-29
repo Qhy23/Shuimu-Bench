@@ -1,6 +1,7 @@
 """左栏索引操作测试: 菜单形态, 新建/重命名/删除文件夹, 移动到, 登记落点."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtWidgets import QMessageBox
 
@@ -135,8 +136,8 @@ class TestMenus:
         window, _s, _c, _f1, _f2, _rid, course = _setup(qtbot, tmp_path)
         assert _texts(window._build_course_menu(course)) \
             == ["新建课程", "新建目录", "添加链接", "",
-                "设置文件目录...", "打开文件目录", "", "刷新", "",
-                "删除课程"]
+                "设置文件目录...", "打开文件目录", "询问 AI...", "",
+                "刷新", "", "删除课程"]
         assert _texts(window._build_course_menu(None)) \
             == ["新建课程", "", "刷新"]
         folder_node = course.child(0)
@@ -518,5 +519,36 @@ class TestAddCourseImportsContents:
             assert [course.child(i).text(0)
                     for i in range(course.childCount())] == \
                 ["子目录", "文件.txt"]
+        finally:
+            storage.close()
+
+
+class TestAskAiMenu:
+    """左栏课程右键"询问 AI"跳转预选 (2026-11-29 新问题6)."""
+
+    def test_switches_tab_and_preselects(self, qtbot, tmp_path, monkeypatch):
+        """插件可用: 切右栏 AI 页并调预选入口."""
+        window, storage, cid, *_rest, _course = _setup(qtbot, tmp_path)
+        monkeypatch.setattr(window.ctl.plugins, "get",
+                            lambda _pid: SimpleNamespace(status="ok"))
+        calls = []
+        window.ai_tab.ask_about_course = \
+            lambda course_id: calls.append(course_id) or True
+        course_files.ask_ai_about_course(window, cid)
+        try:
+            assert window.tabs.currentWidget() is window.ai_tab
+            assert calls == [cid]
+        finally:
+            storage.close()
+
+    def test_plugin_disabled_shows_hint(self, qtbot, tmp_path, monkeypatch):
+        """插件不可用: 状态栏提示, 不切页."""
+        window, storage, cid, *_rest, _course = _setup(qtbot, tmp_path)
+        monkeypatch.setattr(window.ctl.plugins, "get",
+                            lambda _pid: SimpleNamespace(status="disabled"))
+        course_files.ask_ai_about_course(window, cid)
+        try:
+            assert "未启用" in window.statusBar().currentMessage()
+            assert window.tabs.currentWidget() is not window.ai_tab
         finally:
             storage.close()

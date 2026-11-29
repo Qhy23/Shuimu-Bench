@@ -93,6 +93,13 @@ class SettingsDialog(QDialog):
         spin.setToolTip("运行时 Ctrl+=/- 可临时调整; 在此保存后作为启动默认")
         self._editors["app.font_size"] = spin.value
         form.addRow(_label("app.font_size"), spin)
+
+        combo_spin = QSpinBox(page)
+        _apply_int_range(combo_spin, "app.combo_max_visible")
+        combo_spin.setValue(int(
+            self._config.get("app", {}).get("combo_max_visible", 5)))
+        self._editors["app.combo_max_visible"] = combo_spin.value
+        form.addRow(_label("app.combo_max_visible"), combo_spin)
         self.tabs.addTab(page, "通用")
 
     def _build_semester_page(self) -> None:

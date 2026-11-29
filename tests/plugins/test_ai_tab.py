@@ -643,3 +643,33 @@ class TestWebCheck:
         widget.input_edit.setPlainText("总结这个链接 https://a.example/x")
         widget._send()
         assert ctl.ask_calls[0][5] is True
+
+
+class TestAskAboutCourse:
+    """左栏跳转入口 ask_about_course (2026-11-29 新问题6)."""
+
+    def test_preselects_course_and_focuses(self, tab):
+        """对话视图: 附带资料预选该课程并聚焦输入框."""
+        widget, ctl = tab
+        ctl.storage.list_courses = lambda: [{"id": 1, "name": "高数"},
+                                            {"id": 7, "name": "目标课"}]
+        widget._refresh_course_choices()
+        widget.show()
+        assert widget.ask_about_course(7) is True
+        assert widget.context_box.currentData() == 7
+        assert widget.focusWidget() is widget.input_edit
+
+    def test_unknown_course_returns_false(self, tab):
+        """课程不在下拉: 返回 False 不改动选择."""
+        widget, _ctl = tab
+        before = widget.context_box.currentIndex()
+        assert widget.ask_about_course(999) is False
+        assert widget.context_box.currentIndex() == before
+
+    def test_not_on_chat_page_returns_false(self, qtbot):
+        """未配置(配置页): 返回 False."""
+        ctl = FakeAiController(configured=False)
+        widget = AiTab(ctl)
+        qtbot.addWidget(widget)
+        widget.refresh_state()
+        assert widget.ask_about_course(1) is False

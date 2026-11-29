@@ -75,3 +75,17 @@ def open_course_dir(window, course_id: int) -> None:
         return
     if wslview_open(path) is None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+
+def ask_ai_about_course(window, course_id: int) -> None:
+    """左栏课程右键"询问 AI": 切右栏 AI 页并预选该课程 (2026-11-29).
+
+    AI 插件未启用/未配置或课程不在附带资料列表时状态栏提示, 不切页.
+    """
+    record = window.ctl.plugins.get("ai")
+    if record is None or record.status != "ok":
+        window.statusBar().showMessage("AI 插件未启用(需网络授权)")
+        return
+    window.tabs.setCurrentWidget(window.ai_tab)
+    if not window.ai_tab.ask_about_course(course_id):
+        window.statusBar().showMessage("AI 未配置, 或该课程不在附带资料列表")

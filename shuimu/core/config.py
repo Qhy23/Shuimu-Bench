@@ -34,6 +34,7 @@ DEFAULTS = {
         "splitter_sizes": [240, 520, 400],
         "font_size": DEFAULT_FONT_PX,  # 界面字号(px), 9-20; 运行时 Ctrl+=/- 可调
         "theme": "dark",               # 主题(dark/light/用户主题 id), 见 gui/theme.py
+        "combo_max_visible": 5,        # 下拉弹列表最大可见项数(超出滚动)
     },
     "course": {
         "default_name": "未分组",
@@ -184,6 +185,9 @@ CONFIG_FIELDS = {
     "app.theme": {"type": "theme", "label": "界面主题"},
     "app.font_size": {"type": "int", "label": "界面字号(px)",
                       "min": MIN_FONT_PX, "max": MAX_FONT_PX},
+    "app.combo_max_visible": {"type": "int",
+                              "label": "下拉列表最大可见项数",
+                              "min": 3, "max": 20},
     "schedule.semester_start": {"type": "date",
                                 "label": "学期第 1 周的周一"},
     "schedule.week_count": {"type": "int", "label": "学期总周数",

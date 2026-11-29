@@ -374,6 +374,11 @@ class AiTab(QWidget):
         context = QHBoxLayout()
         context.addWidget(QLabel("附带资料"))
         self.context_box = QComboBox()
+        # 短列表+滚轮 (combobox-popup:0 时 maxVisibleItems 生效, 见 theme);
+        # 项数取 config app.combo_max_visible (默认 5)
+        self.context_box.setMaxVisibleItems(
+            int(self._ctl.config.get("app", {}).get(
+                "combo_max_visible", 5) or 5))
         context.addWidget(self.context_box, 1)
         self.learn_check = QCheckBox("学堂")
         self.learn_check.setChecked(True)
@@ -464,6 +469,21 @@ class AiTab(QWidget):
     def _show_config(self) -> None:
         """从问答页返回配置表单, 保留当前会话与对话状态."""
         self.stack.setCurrentIndex(PAGE_CONFIG)
+
+    def ask_about_course(self, course_id: int) -> bool:
+        """左栏课程右键跳转入口 (2026-11-29 新问题6).
+
+        附带资料预选该课程并聚焦输入框; 当前不在对话视图(未启用/
+        未配置)或课程不在下拉时返回 False, 由调用方提示.
+        """
+        if self.stack.currentIndex() != PAGE_MAIN:
+            return False
+        index = self.context_box.findData(course_id)
+        if index < 0:
+            return False
+        self.context_box.setCurrentIndex(index)
+        self.input_edit.setFocus()
+        return True
 
     def _refresh_course_choices(self) -> None:
         """上下文下拉: 不附带 / 全部课程 / 各课程."""

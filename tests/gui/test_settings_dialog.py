@@ -51,6 +51,13 @@ class TestBuildAndCollect:
         assert widget._editors["schedule.week_count"]() == 18
         assert widget._editors["schedule.semester_start"]() == "2026-09-14"
 
+    def test_combo_max_visible_field(self, qtbot):
+        """通用页含下拉列表可见项数字段, 初值取自配置."""
+        cfg = _config(**{"app.combo_max_visible": 8})
+        widget = SettingsDialog(cfg)
+        qtbot.addWidget(widget)
+        assert widget._editors["app.combo_max_visible"]() == 8
+
     def test_semester_disabled_when_unset(self, dialog):
         """学期起点未配置时不勾选, 收集值为空串."""
         assert dialog._editors["schedule.semester_start"]() == ""
@@ -213,3 +220,4 @@ class TestWorkspaceRootField:
         changes, errors = widget._collect()
         assert not errors
         assert changes == {"workspace.root": "/new/ws"}
+
