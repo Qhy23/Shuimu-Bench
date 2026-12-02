@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from shuimu.core import ai as ai_module
 from shuimu.core import config as config_module
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -39,3 +40,14 @@ def user_config_layer_isolated(monkeypatch):
                         _without_user_layer)
     monkeypatch.setattr("shuimu.core.storage.load_config",
                         _without_user_layer)
+
+
+@pytest.fixture(autouse=True)
+def ai_thinking_memo_cleared():
+    """每例清空 thinking 拒收主机记忆 (2026-12-02).
+
+    ai.py 的进程级 _THINKING_REJECTED_HOSTS 会让后续请求不再携带
+    thinking disabled, 拒收回落类用例若不清空会泄漏到同进程其他用例
+    的请求体断言.
+    """
+    ai_module._THINKING_REJECTED_HOSTS.clear()

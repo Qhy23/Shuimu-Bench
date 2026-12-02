@@ -84,8 +84,10 @@ class FakeAiController:
         self.session_seq += 1
         new_id = self.session_seq
         self.messages[new_id] = [
-            {"role": "user", "content": question},
-            {"role": "assistant", "content": answer}]
+            {"role": "user", "content": question, "thinking": ""},
+            {"role": "assistant", "content": answer,
+             "thinking": getattr(self, "ask_thinking_text", "先想想")
+             if think else ""}]
         self.sessions.insert(0, {"id": new_id, "title": question[:40],
                                  "message_count": 2})
         return ActionResult(True, "已回答", {
@@ -545,6 +547,23 @@ class TestChatActions:
         assert widget.session_box.count() == 3
         widget.session_box.setCurrentIndex(2)
         assert "第一问" in widget.chat_browser.toPlainText()
+
+    def test_session_switch_restores_thinking(self, tab):
+        """思考持久化: 切走再切回, 该轮思考折叠区仍在且默认收起."""
+        widget, _ctl = tab
+        widget.think_check.setChecked(True)
+        widget.input_edit.setPlainText("难题")
+        widget._send()
+        assert "思考过程 (3 字)" in widget.chat_browser.toPlainText()
+        widget._new_chat()
+        assert widget.chat_browser.toPlainText() == ""
+        widget.session_box.setCurrentIndex(1)      # 切回带思考的会话
+        text = widget.chat_browser.toPlainText()
+        assert "难题" in text
+        assert "思考过程 (3 字)" in text           # 锚点行回放
+        assert "先想想" not in text                # 默认收起
+        widget._on_anchor(QUrl("think:0"))
+        assert "先想想" in widget.chat_browser.toPlainText()
 
     def test_new_chat_clears_view(self, tab):
         """新对话: 视图清空回到无会话态."""

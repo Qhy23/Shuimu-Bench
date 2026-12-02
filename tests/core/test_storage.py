@@ -470,6 +470,46 @@ class TestAiHistory:
         assert len(storage.ai_list_messages(sid)) == 4
         assert storage.ai_list_sessions()[0]["message_count"] == 4
 
+    def test_add_round_thinking_persisted(self, storage):
+        """思考全文落 assistant 行, user 行与缺省轮保持空串."""
+        sid = storage.ai_add_round(None, "问一", "答一",
+                                   thinking="先推一步")
+        storage.ai_add_round(sid, "问二", "答二")
+        rows = storage.ai_list_messages(sid)
+        assert rows[1]["thinking"] == "先推一步"
+        assert rows[0]["thinking"] == ""
+        assert rows[3]["thinking"] == ""
+
+    def test_old_schema_thinking_migrated(self, tmp_path):
+        """旧库(无 thinking 列)打开即迁移, 原数据完好."""
+        db = str(tmp_path / "old-ai.db")
+        conn = sqlite3.connect(db)
+        conn.executescript("""
+            CREATE TABLE ai_sessions (id INTEGER PRIMARY KEY,
+              title TEXT NOT NULL, created_at REAL NOT NULL,
+              updated_at REAL NOT NULL);
+            CREATE TABLE ai_messages (
+              id INTEGER PRIMARY KEY,
+              session_id INTEGER NOT NULL REFERENCES ai_sessions(id)
+                ON DELETE CASCADE,
+              role TEXT NOT NULL CHECK (role IN ('user','assistant')),
+              content TEXT NOT NULL, created_at REAL NOT NULL);
+        """)
+        conn.execute("INSERT INTO ai_sessions VALUES (1, '旧会话', 0, 0)")
+        conn.execute("INSERT INTO ai_messages (session_id, role, content,"
+                     " created_at) VALUES (1, 'user', '旧问', 0)")
+        conn.commit()
+        conn.close()
+        store = Storage(db)
+        cols = {row[1] for row in store._conn.execute(
+            "PRAGMA table_info(ai_messages)")}
+        assert "thinking" in cols
+        assert store.ai_list_messages(1)[0]["thinking"] == ""
+        store.ai_add_round(1, "新问", "新答", thinking="新思考")
+        rows = store.ai_list_messages(1)
+        assert rows[-1]["thinking"] == "新思考"
+        store.close()
+
     def test_long_title_truncated(self, storage):
         """超长问题截断为 40 字标题."""
         storage.ai_add_round(None, "字" * 50, "答")

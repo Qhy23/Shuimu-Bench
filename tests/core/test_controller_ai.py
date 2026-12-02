@@ -259,6 +259,29 @@ class TestAiAsk:
         assert contents == ["问一", "答一", "问二"]
         assert len(controller.storage.ai_list_messages(session_id)) == 4
 
+    def test_ask_thinking_persisted(self, ctl_ai):
+        """带思考的回答: 思考全文落 assistant 行, 续问不回灌给模型."""
+        controller, transport, _ = ctl_ai
+        enable_ai(controller)
+        configure(controller)
+        transport.add_json(payload={
+            "choices": [{"message": {"role": "assistant", "content": "答",
+                                     "reasoning_content": "先推一步"},
+                         "finish_reason": "stop"}],
+            "usage": {}, "model": "test-model"})
+        first = controller.ai_ask("问一", think=True)
+        assert first.ok and first.detail["thinking"] == "先推一步"
+        session_id = first.detail["session_id"]
+        rows = controller.storage.ai_list_messages(session_id)
+        assert rows[1]["thinking"] == "先推一步"
+        assert rows[0]["thinking"] == ""
+        add_ok_reply(transport, "答二")
+        controller.ai_ask("问二", session_id=session_id)
+        body = transport.requests[1][2]
+        assert all("thinking" not in message for message in body["messages"])
+        assert [message["content"] for message in body["messages"]] == \
+            ["问一", "答", "问二"]
+
     def test_ask_stream(self, ctl_ai):
         """流式: on_delta 收到增量, 回答聚合."""
         controller, transport, _ = ctl_ai
@@ -451,7 +474,7 @@ class TestAiAskWeb:
             "抓取失败: 超时"
 
     def test_ask_web_think_anthropic(self, ctl_ai, monkeypatch):
-        """anthropic 端点 + think + web: 联网优先, body 含 tools 无 thinking."""
+        """anthropic 端点 + think + web: 联网优先, 显式关思考."""
         controller, transport, _ = ctl_ai
         enable_ai(controller)
         configure(controller, base_url="https://open.bigmodel.cn/api/anthropic")
@@ -464,4 +487,5 @@ class TestAiAskWeb:
         result = controller.ai_ask("问题", think=True, web_search=True)
         assert result.ok
         body = transport.requests[0][2]
-        assert "tools" in body and "thinking" not in body
+        assert "tools" in body
+        assert body["thinking"] == {"type": "disabled"}

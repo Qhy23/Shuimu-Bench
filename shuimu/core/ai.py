@@ -15,6 +15,13 @@
 SSE 解析为行迭代器纯函数, 不做多行 data 聚合(两种协议均为单行载荷;
 如需支持多行 data 的服务再扩展聚合模式).
 
+深度思考开关(2026-12-02 真实端点探针校准, test/workspace/
+ai_thinking_probe.py): 智谱 /api/anthropic 与 DeepSeek 代理的混合推理
+模型**默认都思考**, 不发参数关不掉 — 故 think=False 时两类协议分支都
+显式带 thinking disabled; OpenAI 兼容分支若端点不认该参数(400)则去掉
+重试一次并按主机记忆(进程内), 严格端点零破坏. think=True 时 OpenAI
+兼容分支仍不发参数(混合模型默认开, reasoning_content 被动解析).
+
 api_key 永不入留痕; 用户级配置(base_url/model/api_key)由 AiConfigStore
 落 data/ai-config.json(0o600), 不入 config.yaml(会随仓库分发).
 """
@@ -22,6 +29,7 @@ api_key 永不入留痕; 用户级配置(base_url/model/api_key)由 AiConfigStor
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -49,6 +57,13 @@ OPENAI_WEB_SEARCH_TOOL = {"type": "web_search",
                           "web_search": {"enable": True}}
 ANTHROPIC_WEB_SEARCH_TOOL = {"type": "web_search_20250305",
                              "name": "web_search"}
+# think=False 时两类协议分支显式携带的关闭形态 (智谱与 DeepSeek 代理
+# 实测接受; OpenAI 兼容分支遇 400 自动去参重试, 见 _openai_post):
+THINKING_DISABLED = {"type": "disabled"}
+# 已拒收 thinking 参数的 OpenAI 兼容主机 (netloc), 进程内记忆避免每次
+# 请求都白挨一次 400; GUI 问答在 worker 线程, 集合写入受 GIL 保护,
+# 竞态最坏多一次重试, 无正确性影响.
+_THINKING_REJECTED_HOSTS: set = set()
 
 
 class AiError(Exception):
@@ -360,12 +375,15 @@ class AiClient:
         """一轮对话. messages 为 [{'role','content'}, ...].
 
         stream=True 时逐 data: 载荷调 on_delta(增量文本)并聚合全文,
-        on_delta 为 None 也照常聚合. think=True 请求深度思考: Anthropic
-        协议带 thinking 参数, OpenAI 协议不特殊传参(reasoning 模型会
-        自行输出); 思考增量经 on_thinking 回调, 全文入 AiReply.thinking.
+        on_delta 为 None 也照常聚合. think 开关: True 请求深度思考
+        (Anthropic 协议带 thinking enabled, OpenAI 协议不特殊传参,
+        reasoning 模型自行输出); False 时两类协议都显式带 thinking
+        disabled (混合推理模型默认思考, 不发参数关不掉, 见模块 docstring;
+        OpenAI 兼容端点拒收该参数时自动去参重试). 思考增量经 on_thinking
+        回调, 全文入 AiReply.thinking.
         web_search=True 请求体带联网搜索工具(模型自行决定何时搜索,
         搜索到的页面由服务端访问, 形态见模块常量区); 与 think 同开时
-        Anthropic 分支联网优先(不请求思考), OpenAI 兼容分支仅智谱端点
+        Anthropic 分支联网优先(显式关闭思考), OpenAI 兼容分支仅智谱端点
         发送该工具. 网络层故障与非法响应统一转 AiError.
         """
         if not self._config.base_url or not self._config.model:
@@ -377,9 +395,16 @@ class AiClient:
                 "stream": bool(stream)}
         if web_search and ZHIPU_MARK in self._config.base_url:
             body["tools"] = [dict(OPENAI_WEB_SEARCH_TOOL)]
+        if not think and self._host() not in _THINKING_REJECTED_HOSTS:
+            body["thinking"] = dict(THINKING_DISABLED)
         if stream:
-            return self._chat_stream(body, on_delta, on_thinking)
-        response = self._post_json(body)
+            response = self._openai_post(body, stream=True)
+            if not 200 <= response.status < 300:
+                self._raise_for_status(response.status,
+                                       "".join(response.lines))
+            return self._consume_openai_stream(response, on_delta,
+                                               on_thinking)
+        response = self._openai_post(body, stream=False)
         self._raise_for_status(response.status, response.text)
         data = self._parse_json(response.text)
         try:
@@ -406,13 +431,16 @@ class AiClient:
                         web_search: bool = False) -> AiReply:
         """Anthropic 协议一轮对话: system 抽为顶层参数, max_tokens 必填.
 
-        think=True 时请求深度思考(thinking 参数, 预算 THINKING_BUDGET,
+        think=True 时请求深度思考(thinking enabled, 预算 THINKING_BUDGET,
         max_tokens 相应放大到大于预算), 思考增量经 on_thinking 回调.
+        think=False (含联网优先仲裁) 显式带 thinking disabled: 智谱
+        /api/anthropic 的混合推理模型默认思考, 不发参数关不掉, 而
+        disabled 与 web_search 工具可同发 (2026-12-02 探针校准).
         web_search=True 时带 web_search server tool; 服务端搜索产生的
         server_tool_use/web_search_tool_result 块不参与正文, 仅用于
         推断 AiReply.web_searched. think 与 web_search 同开时**联网优先**:
-        智谱 /api/anthropic 实测 thinking+tools 同发服务端 500, 故此种
-        组合不请求思考 (OpenAI 兼容分支无 thinking 参数, 无此冲突).
+        智谱 /api/anthropic 实测 thinking enabled + tools 同发服务端 500,
+        故此种组合显式关闭思考 (OpenAI 兼容分支无此冲突).
         """
         system, rest = _split_system(messages)
         use_think = think and not web_search
@@ -423,9 +451,9 @@ class AiClient:
                 "messages": rest, "stream": bool(stream)}
         if system:
             body["system"] = system
-        if use_think:
-            body["thinking"] = {"type": "enabled",
-                                "budget_tokens": THINKING_BUDGET}
+        body["thinking"] = (
+            {"type": "enabled", "budget_tokens": THINKING_BUDGET}
+            if use_think else dict(THINKING_DISABLED))
         if web_search:
             body["tools"] = [dict(ANTHROPIC_WEB_SEARCH_TOOL)]
         if stream:
@@ -523,16 +551,37 @@ class AiClient:
         except AiNetworkError as exc:
             raise AiError("network", str(exc)) from exc
 
-    def _chat_stream(self, body: dict, on_delta,
-                     on_thinking=None) -> AiReply:
+    def _openai_post(self, body: dict, stream: bool):
+        """OpenAI 分支出站: thinking disabled 被端点 400 拒收时去参重试.
+
+        仅 400 触发回落 (401/429/5xx 与参数无关); 拒收主机记入进程内
+        集合, 后续请求不再携带. 网络层故障统一转 AiError('network').
+        """
+        response = self._transport_call(body, stream)
+        if response.status == 400 and "thinking" in body:
+            _THINKING_REJECTED_HOSTS.add(self._host())
+            body.pop("thinking")
+            response = self._transport_call(body, stream)
+        return response
+
+    def _transport_call(self, body: dict, stream: bool):
+        """按形态调 transport; 网络层故障统一转 AiError('network')."""
         try:
-            response = self._transport.post_stream(
+            if stream:
+                return self._transport.post_stream(
+                    self._endpoint(), self._headers(), body)
+            return self._transport.post_json(
                 self._endpoint(), self._headers(), body)
         except AiNetworkError as exc:
             raise AiError("network", str(exc)) from exc
-        if not 200 <= response.status < 300:
-            self._raise_for_status(response.status,
-                                   "".join(response.lines))
+
+    def _host(self) -> str:
+        """base_url 的主机名 (netloc), 作拒收记忆的键."""
+        return urllib.parse.urlsplit(self._config.base_url).netloc
+
+    def _consume_openai_stream(self, response, on_delta,
+                               on_thinking=None) -> AiReply:
+        """消费 OpenAI 分支流式响应(状态已校验), 聚合与回调."""
         parts = []
         thoughts = []
         finish = ""
@@ -571,13 +620,6 @@ class AiClient:
         return AiReply(content="".join(parts), finish_reason=finish,
                        usage=usage, model=model or self._config.model,
                        thinking="".join(thoughts))
-
-    def _post_json(self, body: dict) -> HttpResponse:
-        try:
-            return self._transport.post_json(
-                self._endpoint(), self._headers(), body)
-        except AiNetworkError as exc:
-            raise AiError("network", str(exc)) from exc
 
     def _endpoint(self) -> str:
         if self._protocol == "anthropic":

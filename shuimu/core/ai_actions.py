@@ -159,7 +159,9 @@ class AiActions:
         """提问: 构建上下文 -> 取会话历史 -> 调模型 -> 历史落库, 留痕.
 
         think=True 请求深度思考, 思考增量经 on_thinking 回调, 全文进
-        detail["thinking"]; 思考不持久化(历史回放不含, 与 CLI 工具同款).
+        detail["thinking"] 且持久化到 ai_messages 的 assistant 行
+        (历史回放可见, GUI 折叠显示); 后续轮次拼上下文时不回灌思考
+        (见 _ai_messages).
         web_search=True 开联网模式: 问题里的链接(至多 3 条)与勾选课程
         的链接资源(至多 5 条)宿主侧抓取正文入上下文, 请求体带联网搜索
         工具(模型自行决定何时搜索, 见 core/ai.py 常量区; 与 think 同开
@@ -194,7 +196,8 @@ class AiActions:
                                  web_search)
         elapsed_ms = int((time.time() - started) * 1000)
         session_id = self.storage.ai_add_round(session_id, question,
-                                               reply.content)
+                                               reply.content,
+                                               thinking=reply.thinking)
         pruned = self.storage.ai_prune_history(
             int(tuning.get("keep_messages", 200)))
         log_detail = {
@@ -232,7 +235,11 @@ class AiActions:
 
     def _ai_messages(self, question: str, context_text: str,
                      session_id) -> list:
-        """拼对话消息: 资料在 system, 会话历史次之, 本轮问题最后."""
+        """拼对话消息: 资料在 system, 会话历史次之, 本轮问题最后.
+
+        历史只取 role/content, 不回灌 thinking (思考是每轮现场产物,
+        陈旧推理重发给模型只会污染上下文).
+        """
         messages = []
         if context_text:
             messages.append({"role": "system",

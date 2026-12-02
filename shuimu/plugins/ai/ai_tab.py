@@ -8,8 +8,8 @@
 回答 + 脚注; 思考以锚点链接内嵌在该轮回答之前(主流 AI 形态), 点击
 展开/收起后整流重建; 思考与回答流式期间按纯文本追加, 本轮完成后
 整流重渲染为 Markdown(逐块 insertMarkdown 会丢段落), 数学公式经
-core/ai_math 轻量转换(占位符 -> LaTeX 子集 HTML). 思考不持久化,
-历史回放只含问答本身.
+core/ai_math 轻量转换(占位符 -> LaTeX 子集 HTML). 思考全文持久化到
+ai_messages (2026-12-02), 切换会话/重启后回放为折叠区(默认收起).
 """
 
 import html as html_mod
@@ -385,7 +385,9 @@ class AiTab(QWidget):
         self.learn_check.setToolTip("包含网络学堂缓存")
         context.addWidget(self.learn_check)
         self.think_check = QCheckBox("思考")
-        self.think_check.setToolTip("回答前先深度思考(更慢, 消耗更多 tokens)")
+        self.think_check.setToolTip(
+            "勾选后模型先深度思考再作答(更慢, 消耗更多 tokens); "
+            "不勾选时显式关闭思考(部分混合推理模型默认会思考)")
         context.addWidget(self.think_check)
         self.web_check = QCheckBox("联网")
         self.web_check.setToolTip(
@@ -510,7 +512,7 @@ class AiTab(QWidget):
         self.session_box.blockSignals(False)
 
     def _load_rounds_from_storage(self) -> None:
-        """按当前会话从本地库重建轮次(思考不持久化, 恒空)."""
+        """按当前会话从本地库重建轮次(含持久化的思考, 默认收起)."""
         self._rounds = []
         if self._session_id is None:
             return
@@ -519,6 +521,7 @@ class AiTab(QWidget):
                 self._rounds.append(_new_round(row["content"]))
             elif self._rounds:
                 self._rounds[-1]["answer"] = row["content"]
+                self._rounds[-1]["thinking"] = row["thinking"] or ""
 
     def _rebuild_chat(self) -> None:
         """整流重建消息流(唯一的富文本渲染入口)."""

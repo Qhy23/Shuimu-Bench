@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS ai_messages (
   session_id INTEGER NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('user','assistant')),
   content TEXT NOT NULL,
+  thinking TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL
 );
 """
@@ -160,7 +161,7 @@ class Storage:
         self._conn.executescript(SCHEMA)
         # 旧库迁移: CREATE TABLE IF NOT EXISTS 不会为旧表补列, 检测后
         # ALTER 补上 (2026-11-16 resources.folder_id; 2026-11-23
-        # courses.real_dir 课程真实文件目录)
+        # courses.real_dir 课程真实文件目录; 2026-12-02 ai_messages.thinking)
         resources_cols = {row[1] for row in
                           self._conn.execute("PRAGMA table_info(resources)")}
         if "folder_id" not in resources_cols:
@@ -172,6 +173,12 @@ class Storage:
         if "real_dir" not in courses_cols:
             self._conn.execute(
                 "ALTER TABLE courses ADD COLUMN real_dir TEXT"
+                " NOT NULL DEFAULT ''")
+        ai_cols = {row[1] for row in
+                   self._conn.execute("PRAGMA table_info(ai_messages)")}
+        if "thinking" not in ai_cols:
+            self._conn.execute(
+                "ALTER TABLE ai_messages ADD COLUMN thinking TEXT"
                 " NOT NULL DEFAULT ''")
         self._conn.commit()
 
@@ -706,10 +713,11 @@ class Storage:
     # ---- AI 工具对话历史 ----
 
     def ai_add_round(self, session_id, question: str, answer: str,
-                     title: str = "") -> int:
+                     title: str = "", thinking: str = "") -> int:
         """插入一轮对话(user+assistant 两行); 返回会话 id.
 
         session_id 为 None 时新建会话(title 缺省取问题前 40 字);
+        thinking 为该轮思考全文(持久化到 assistant 行, 历史回放可见);
         同时更新会话 updated_at.
         """
         now = time.time()
@@ -722,8 +730,9 @@ class Storage:
             "INSERT INTO ai_messages (session_id, role, content, created_at)"
             " VALUES (?, 'user', ?, ?)", (session_id, question, now))
         self._conn.execute(
-            "INSERT INTO ai_messages (session_id, role, content, created_at)"
-            " VALUES (?, 'assistant', ?, ?)", (session_id, answer, now))
+            "INSERT INTO ai_messages (session_id, role, content, thinking,"
+            " created_at) VALUES (?, 'assistant', ?, ?, ?)",
+            (session_id, answer, thinking, now))
         self._conn.execute(
             "UPDATE ai_sessions SET updated_at = ? WHERE id = ?",
             (now, session_id))

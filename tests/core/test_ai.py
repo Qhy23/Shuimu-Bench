@@ -6,6 +6,7 @@ import stat
 
 import pytest
 
+from shuimu.core import ai as ai_module
 from shuimu.core.ai import (
     AiClient,
     AiConfig,
@@ -558,15 +559,15 @@ class TestThinking:
                                     "budget_tokens": 2000}
         assert body["max_tokens"] == 8192
 
-    def test_anthropic_no_think_without_flag(self):
-        """默认不带 thinking 参数, max_tokens 仍是基础值."""
+    def test_anthropic_no_think_sends_disabled(self):
+        """think=False: 显式带 thinking disabled (端点默认思考, 2026-12-02 探针)."""
         transport = MemoryAiTransport()
         transport.add_json(payload=_anthropic_payload())
         client = AiClient(AiConfig(ANTHROPIC_BASE, "k", "glm-5.3"),
                           transport)
         client.chat(MESSAGES)
         body = transport.requests[0][2]
-        assert "thinking" not in body
+        assert body["thinking"] == {"type": "disabled"}
         assert body["max_tokens"] == 4096
 
     def test_anthropic_stream_thinking(self):
@@ -624,6 +625,62 @@ class TestThinking:
         assert reply.thinking == "思"
         assert thoughts == ["思"] and pieces == ["答"]
 
+    def test_openai_no_think_sends_disabled(self):
+        """OpenAI 分支 think=False: 请求体带 thinking disabled (端点默认思考)."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_chat_payload())
+        _client(transport).chat(MESSAGES)
+        assert transport.requests[0][2]["thinking"] == {"type": "disabled"}
+
+    def test_openai_think_true_no_thinking_param(self):
+        """OpenAI 分支 think=True: 不发 thinking 参数 (被动解析语义不变)."""
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_chat_payload())
+        _client(transport).chat(MESSAGES, think=True)
+        assert "thinking" not in transport.requests[0][2]
+
+    def test_openai_disable_rejected_fallback_nonstream(self):
+        """端点 400 拒收 thinking: 去参重试一次成功, 主机入拒收记忆."""
+        transport = MemoryAiTransport()
+        transport.add_json(status=400, text='{"error":{"message":"unknown"}}')
+        transport.add_json(payload=_chat_payload())
+        reply = _client(transport).chat(MESSAGES)
+        assert reply.content == "你好!"
+        bodies = [request[2] for request in transport.requests]
+        assert bodies[0]["thinking"] == {"type": "disabled"}
+        assert "thinking" not in bodies[1]
+        assert "api.example.com" in ai_module._THINKING_REJECTED_HOSTS
+
+    def test_openai_disable_rejected_fallback_stream(self):
+        """流式路径同样回落: 400 后去参重发, 增量照常聚合."""
+        transport = MemoryAiTransport()
+        transport.add_stream([], status=400)
+        transport.add_stream([_delta_line({"content": "答"}, finish="stop"),
+                              "data: [DONE]"])
+        pieces = []
+        reply = _client(transport).chat(MESSAGES, stream=True,
+                                        on_delta=pieces.append)
+        assert reply.content == "答" and pieces == ["答"]
+        bodies = [request[2] for request in transport.requests]
+        assert "thinking" in bodies[0] and "thinking" not in bodies[1]
+
+    def test_openai_disable_memoized_host_skips_param(self):
+        """已拒收主机: 后续请求不再携带 thinking (免重复 400)."""
+        ai_module._THINKING_REJECTED_HOSTS.add("api.example.com")
+        transport = MemoryAiTransport()
+        transport.add_json(payload=_chat_payload())
+        _client(transport).chat(MESSAGES)
+        assert "thinking" not in transport.requests[0][2]
+
+    def test_openai_disable_not_retried_on_other_status(self):
+        """非 400 (如 401) 不触发回落, 直接按状态分类报错."""
+        transport = MemoryAiTransport()
+        transport.add_json(status=401, text='{"error":{"message":"bad key"}}')
+        with pytest.raises(AiError) as exc:
+            _client(transport).chat(MESSAGES)
+        assert exc.value.kind == "auth"
+        assert len(transport.requests) == 1
+
 
 class TestWebSearch:
     """联网搜索工具的请求体与响应推断 (2026-11-28)."""
@@ -662,13 +719,13 @@ class TestWebSearch:
         assert body["max_tokens"] == 4096
 
     def test_anthropic_think_web_arbitration(self):
-        """think 与 web_search 同开: 联网优先, 不请求思考(实测同发 500)."""
+        """think 与 web_search 同开: 联网优先, 显式关思考(实测同发 500)."""
         transport = MemoryAiTransport()
         transport.add_json(payload=_anthropic_payload())
         AiClient(_anthropic_config(), transport).chat(
             MESSAGES, think=True, web_search=True)
         body = transport.requests[0][2]
-        assert "thinking" not in body
+        assert body["thinking"] == {"type": "disabled"}
         assert "tools" in body
         assert body["max_tokens"] == 4096   # 未放大到思考档
 
