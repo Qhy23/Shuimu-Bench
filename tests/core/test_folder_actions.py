@@ -1,5 +1,9 @@
 """folder_actions.py 单元测试: 虚拟文件夹动作与目录导入."""
 
+import os
+
+import pytest
+
 from tests.core.test_controller import ctl  # noqa: F401  (fixture)
 class TestFolderActions:
     """虚拟文件夹动作: 增删改移与留痕."""
@@ -117,3 +121,49 @@ class TestDirectoryImport:
         assert ctl.import_directory(cid, str(src)).ok
         assert not ctl.import_directory(cid, str(src)).ok    # 同名冲突
         assert not ctl.import_directory(cid, str(src), folder_id=999).ok
+
+    def test_import_atomic_rollback_on_error(self, ctl, tmp_path,
+                                             monkeypatch):
+        """导入中途异常: 整批回滚 (无文件夹/索引/留痕), 事务标志复位."""
+        cid = ctl.storage.list_courses()[0]["id"]
+        src = tmp_path / "课件"
+        (src / "子目录").mkdir(parents=True)
+        for name in ("a.pdf", "b.pdf", "c.pdf"):
+            (src / name).write_text("x")
+        real = ctl.storage.add_resource
+        calls = []
+
+        def flaky(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("boom")   # 非 OSError/ValueError, 传播
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(ctl.storage, "add_resource", flaky)
+        with pytest.raises(RuntimeError):
+            ctl.import_directory(cid, str(src))
+        monkeypatch.undo()                   # 复原后再断言库状态
+        assert ctl.storage.list_folders(cid) == []
+        assert ctl.storage.list_resources(cid) == []
+        assert [op["action"] for op in ctl.storage.list_operations()] == []
+        assert not ctl.storage._in_batch     # 标志复位, 后续写入正常
+        fid = ctl.storage.add_folder(cid, None, "恢复")
+        assert ctl.storage.get_folder(fid)["name"] == "恢复"
+
+    def test_import_relative_path_dedup(self, ctl, tmp_path, monkeypatch):
+        """相对路径入参与绝对路径登记互认去重, 落库一律绝对路径."""
+        cid = ctl.storage.list_courses()[0]["id"]
+        src = tmp_path / "课件"
+        src.mkdir()
+        (src / "a.pdf").write_text("x")
+        (src / "b.pdf").write_text("y")
+        assert ctl.add_resource(cid, str(src / "a.pdf")).ok   # 绝对路径预登记
+        monkeypatch.chdir(tmp_path)
+        result = ctl.import_directory(cid, "课件")            # 相对路径入参
+        assert result.ok
+        assert result.detail["skipped"] == 1
+        assert result.detail["files"] == 1
+        stored = {row["path_or_url"] for row in
+                  ctl.storage.list_resources(cid)}
+        assert str(src / "b.pdf") in stored
+        assert all(os.path.isabs(p) for p in stored)

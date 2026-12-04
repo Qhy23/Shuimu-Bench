@@ -4,6 +4,7 @@
 文件失效(被外部移动/删除)时保留记录, 由调用方标灰展示.
 """
 
+import contextlib
 import json
 import os
 import sqlite3
@@ -139,11 +140,15 @@ CREATE TABLE IF NOT EXISTS ai_messages (
   thinking TEXT NOT NULL DEFAULT '',
   created_at REAL NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_folders_parent
+  ON folders (course_id, parent_id, name);
 """
 
 
 class Storage:
-    """工作区数据库. 所有写操作立即提交."""
+    """工作区数据库. 所有写操作立即提交; 显式 transaction() 块内延迟
+    到块尾一次提交(批量导入等场景, 见该方法说明)."""
 
     def __init__(self, db_path: str):
         if db_path == ":memory:":
@@ -156,6 +161,7 @@ class Storage:
             self.db_path = db_path
         self._conn = sqlite3.connect(self.db_path)
         self._conn.row_factory = sqlite3.Row
+        self._in_batch = False   # transaction() 嵌套/活动标志
         # SQLite 默认不启用外键, 必须逐连接打开, 否则 ON DELETE CASCADE 不生效.
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(SCHEMA)
@@ -185,6 +191,33 @@ class Storage:
     def close(self) -> None:
         """关闭连接."""
         self._conn.close()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """批量写事务: 块内全部写操作延迟到块尾一次提交, 异常整体回滚.
+
+        大批量导入专用 (2026-12-04 新问题10): 逐条 commit 在 WAL +
+        synchronous=FULL 下每次 fsync, 万级文件导入实测 11.6s, 单事务
+        降为毫秒级. 嵌套调用并入最外层事务. 块内写方法的即时提交由
+        _commit 让位; 须成对异常传播 (BaseException 回滚后重抛).
+        """
+        if self._in_batch:
+            yield self._conn          # 嵌套: 内层不收口, 归外层统一提交
+            return
+        self._in_batch = True
+        try:
+            yield self._conn
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        finally:
+            self._in_batch = False
+
+    def _commit(self) -> None:
+        """立即提交; transaction() 块内推迟到事务收口统一提交."""
+        if not self._in_batch:
+            self._conn.commit()
 
     # ---- 课程 ----
 
@@ -242,20 +275,26 @@ class Storage:
     # ---- 虚拟文件夹 (索引组织层, 不对应磁盘目录) ----
 
     def add_folder(self, course_id: int, parent_id: int, name: str) -> int:
-        """在 parent_id(None=课程根)下建虚拟文件夹, 同名兄弟拒绝."""
+        """在 parent_id(None=课程根)下建虚拟文件夹, 同名兄弟拒绝.
+
+        同名检查走 idx_folders_parent 索引点查 (2026-12-04 新问题10):
+        原先每次全量 list_folders 再 Python 扫描, 目录密集的导入是
+        O(F^2); 索引在 SCHEMA 内, 旧库打开即自动建出.
+        """
         if parent_id is not None:
             parent = self.get_folder(parent_id)
             if parent is None or parent["course_id"] != course_id:
                 raise ValueError(f"父文件夹不存在或不属于该课程: #{parent_id}")
-        siblings = self.list_folders(course_id)
-        if any(f["name"] == name and f["parent_id"] == parent_id
-               for f in siblings):
+        dup = self._conn.execute(
+            "SELECT 1 FROM folders WHERE course_id = ? AND parent_id IS ?"
+            " AND name = ? LIMIT 1", (course_id, parent_id, name)).fetchone()
+        if dup is not None:
             raise ValueError(f"同名文件夹已存在: {name}")
         cur = self._conn.execute(
             "INSERT INTO folders (course_id, parent_id, name, created_at)"
             " VALUES (?, ?, ?, ?)",
             (course_id, parent_id, name, time.time()))
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def list_folders(self, course_id: int) -> list:
@@ -345,16 +384,19 @@ class Storage:
     # ---- 资源 ----
 
     def add_resource(self, course_id: int, kind: str, path_or_url: str,
-                     display_name: str = None, folder_id: int = None) -> int:
+                     display_name: str = None, folder_id: int = None,
+                     size: int = None, mtime: float = None) -> int:
         """把文件/目录/链接登记进课程. 文件类资源统一存绝对路径并记录 size+mtime.
 
         display_name 缺省时: 文件/目录取 basename, 链接取完整 URL; 云盘等
         场景可显式传入显示名. folder_id 为归属虚拟文件夹(None=课程根).
+        size/mtime 须成对传入: 调用方已持有 stat 时直接给值免重复系统调用
+        (目录导入用 DirEntry.stat 复用 scandir 元数据, 2026-12-04 新问题10).
         """
         if kind != "link":
             path_or_url = os.path.abspath(path_or_url)
-        size, mtime = None, None
-        if kind in ("file", "dir") and os.path.exists(path_or_url):
+        if kind in ("file", "dir") and size is None \
+                and os.path.exists(path_or_url):
             stat = os.stat(path_or_url)
             size, mtime = stat.st_size, stat.st_mtime
         if display_name is not None:
@@ -368,7 +410,7 @@ class Storage:
             (course_id, kind, path_or_url, name, size, mtime, time.time(),
              folder_id),
         )
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def remove_resource(self, resource_id: int) -> None:
@@ -470,7 +512,7 @@ class Storage:
                 json.dumps(detail, ensure_ascii=False) if isinstance(detail, dict) else detail,
             ),
         )
-        self._conn.commit()
+        self._commit()
         return cur.lastrowid
 
     def list_operations(self, limit: int = 200) -> list:

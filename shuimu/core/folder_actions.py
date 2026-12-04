@@ -48,6 +48,10 @@ class FolderActions:
         指定: 挂载后课程为根, 不再嵌同名目录). 子目录递归建文件夹,
         文件登记为所在层文件夹的索引条目; 同课程已登记的文件跳过.
         只取导入瞬间的磁盘结构, 之后左栏文件夹与磁盘目录不再关联.
+
+        整个导入在 storage.transaction() 单事务内 (2026-12-04 新问题10):
+        万级文件逐条 commit 每次都 fsync, GUI 线程实测阻塞 11.6s;
+        单事务降为毫秒级, 且中途异常整体回滚, 与"单条留痕"原子一致.
         """
         if not os.path.isdir(path):
             return ActionResult(False, f"不是目录: {path}")
@@ -58,57 +62,66 @@ class FolderActions:
             if folder is None or folder["course_id"] != course_id:
                 return ActionResult(False, f"目标文件夹不可用: #{folder_id}")
         name = os.path.basename(os.path.abspath(path))
-        if as_root:
-            root_fid = folder_id
-            stats = self._import_children(course_id, root_fid, path)
-        else:
-            try:
-                root_fid = self.storage.add_folder(course_id, folder_id, name)
-            except ValueError as exc:
-                return ActionResult(False, str(exc))
-            stats = self._import_children(course_id, root_fid, path)
-            stats["folders"] += 1              # 计入顶层文件夹本身
-        self.storage.log_operation(
-            "import_directory", params={"path": path, "folder_id": folder_id,
-                                        "as_root": as_root},
-            path_snapshot=path, detail=dict(stats, root_folder=root_fid))
+        # 该课程已登记路径集合: 一次查出, 导入中增量维护, 免逐文件查库
+        known = {row["path_or_url"] for row in
+                 self.storage.list_resources(course_id)}
+        stats = {"folders": 0, "files": 0, "skipped": 0}
+        try:
+            with self.storage.transaction():
+                if as_root:
+                    root_fid = folder_id
+                else:
+                    root_fid = self.storage.add_folder(course_id, folder_id,
+                                                       name)
+                    stats["folders"] += 1          # 计入顶层文件夹本身
+                self._import_children(course_id, root_fid, path, known, stats)
+                self.storage.log_operation(
+                    "import_directory",
+                    params={"path": path, "folder_id": folder_id,
+                            "as_root": as_root},
+                    path_snapshot=path,
+                    detail=dict(stats, root_folder=root_fid))
+        except ValueError as exc:
+            return ActionResult(False, str(exc))
         message = (f"已导入目录 {name}: {stats['folders']} 个文件夹, "
                    f"{stats['files']} 个文件")
         if stats["skipped"]:
             message += f"(跳过已登记 {stats['skipped']})"
         return ActionResult(True, message, {"folder_id": root_fid, **stats})
 
-    def _import_children(self, course_id: int, folder_id: int,
-                         path: str) -> dict:
+    def _import_children(self, course_id: int, folder_id: int, path: str,
+                         known: set, stats: dict) -> None:
         """递归导入一层目录: 子目录建文件夹, 文件登记索引(重复跳过).
 
-        单项失败(权限/损坏等)跳过不拖垮整目录.
+        单项失败(权限/损坏等)跳过不拖垮整目录. stats 与 known 由上层
+        持有原地累积/维护; 文件路径统一 abspath 后与 known 比对
+        (登记侧本就存绝对路径, 相对路径入参同样正确去重).
         """
-        stats = {"folders": 0, "files": 0, "skipped": 0}
         try:
             entries = sorted(os.scandir(path), key=lambda e: e.name)
         except OSError:
-            return stats
+            return
         for entry in entries:
             try:
                 if entry.is_dir():
                     sub = self.storage.add_folder(course_id, folder_id,
                                                   entry.name)
                     stats["folders"] += 1
-                    deeper = self._import_children(course_id, sub, entry.path)
-                    for key in stats:
-                        stats[key] += deeper[key]
-                elif entry.is_file() \
-                        and self.storage.find_resource(
-                            course_id, entry.path) is None:
-                    self.storage.add_resource(course_id, "file", entry.path,
-                                              folder_id=folder_id)
-                    stats["files"] += 1
+                    self._import_children(course_id, sub, entry.path,
+                                          known, stats)
                 elif entry.is_file():
-                    stats["skipped"] += 1
+                    abs_path = os.path.abspath(entry.path)
+                    if abs_path in known:
+                        stats["skipped"] += 1
+                        continue
+                    stat = entry.stat()   # 复用 scandir 元数据, 免二次 stat
+                    self.storage.add_resource(
+                        course_id, "file", abs_path, folder_id=folder_id,
+                        size=stat.st_size, mtime=stat.st_mtime)
+                    known.add(abs_path)
+                    stats["files"] += 1
             except (ValueError, OSError):
                 continue
-        return stats
 
     def folder_create(self, course_id: int, parent_id,
                       name: str) -> ActionResult:

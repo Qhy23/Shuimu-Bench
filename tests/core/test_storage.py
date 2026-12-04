@@ -558,3 +558,58 @@ class TestAiHistory:
         storage.ai_add_round(None, "q2", "a2")
         assert storage.ai_clear_history() == 2
         assert storage.ai_list_sessions() == []
+
+
+class TestBatchTransaction:
+    """transaction() 批量写事务 (2026-12-04 新问题10)."""
+
+    def test_commit_once_and_visible(self, storage):
+        """块内多次写一次提交, 块后可见, 标志复位."""
+        cid = storage.add_course("事务课")
+        with storage.transaction():
+            fid = storage.add_folder(cid, None, "夹")
+            storage.add_resource(cid, "file", "/x/y.txt", folder_id=fid)
+        assert storage.list_folders(cid)[0]["name"] == "夹"
+        assert storage.list_resources(cid)[0]["path_or_url"] == "/x/y.txt"
+        assert storage._in_batch is False
+
+    def test_rollback_on_error(self, storage):
+        """块内异常整体回滚, 标志复位, 后续写入正常."""
+        cid = storage.add_course("回滚课")
+        with pytest.raises(RuntimeError):
+            with storage.transaction():
+                storage.add_folder(cid, None, "夹")
+                raise RuntimeError("boom")
+        assert storage.list_folders(cid) == []
+        assert storage._in_batch is False
+        assert storage.add_folder(cid, None, "夹") > 0   # 连接仍可用
+
+    def test_nested_joins_outer(self, storage):
+        """嵌套并入外层: 外层回滚连内层写一起丢弃."""
+        cid = storage.add_course("嵌套课")
+        with pytest.raises(RuntimeError):
+            with storage.transaction():
+                with storage.transaction():
+                    storage.add_folder(cid, None, "内层夹")
+                raise RuntimeError("outer boom")
+        assert storage.list_folders(cid) == []
+        assert storage._in_batch is False
+        with storage.transaction():
+            with storage.transaction():
+                storage.add_folder(cid, None, "提交夹")
+        assert storage.list_folders(cid)[0]["name"] == "提交夹"
+
+    def test_add_resource_stat_passed_through(self, storage, tmp_path):
+        """size/mtime 成对直传: 不再 stat 磁盘, 落库为传入值."""
+        cid = storage.add_course("直传课")
+        f = tmp_path / "大文件.bin"
+        f.write_bytes(b"abc")
+        rid = storage.add_resource(cid, "file", str(f), size=42, mtime=1.5)
+        row = storage.get_resource(rid)
+        assert row["size"] == 42 and row["mtime"] == 1.5   # 非真实 stat
+
+    def test_folders_dup_index_created(self, storage):
+        """同名检查走 idx_folders_parent 索引: 旧库打开即有."""
+        indexes = {row[1] for row in storage._conn.execute(
+            "PRAGMA index_list(folders)")}
+        assert "idx_folders_parent" in indexes
