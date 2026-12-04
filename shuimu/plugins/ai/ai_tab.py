@@ -564,9 +564,14 @@ class AiTab(QWidget):
         marker = "▾" if opened else "▸"
         label = (f"{marker} 思考过程" if opened
                  else f"{marker} 思考过程 ({len(thinking)} 字)")
-        self._append_html(cursor, THINK_TOGGLE.format(
+        toggle = THINK_TOGGLE.format(
             accent=theme.tokens().accent_hover,
-            href=f"think:{index}", text=label))
+            href=f"think:{index}", text=label)
+        if opened:
+            # 展开时正文另起一行: Qt 会把连续 insertHtml 的段落并进
+            # 同一块, 锚点段内显式硬换行隔开 (2026-12-02 用户反馈)
+            toggle += "<br>"
+        self._append_html(cursor, toggle)
         if opened:
             self._append_html(cursor, THINK_BODY.format(
                 accent=theme.tokens().accent_hover,

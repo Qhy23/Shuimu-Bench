@@ -359,7 +359,9 @@ class TestChat:
         text = widget.chat_browser.toPlainText()
         assert "思考过程 (3 字)\n\n第一段第二段" in text
         widget._on_anchor(QUrl("think:0"))
-        assert "先想想\n\n第一段第二段" in widget.chat_browser.toPlainText()
+        text = widget.chat_browser.toPlainText()
+        assert "思考过程\n\n先想想" in text   # 锚点与思考正文分行 (2026-12-02)
+        assert "先想想\n\n第一段第二段" in text
         html = widget.chat_browser.toHtml()
         assert theme.tokens().accent_hover in html
 
