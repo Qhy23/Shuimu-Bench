@@ -566,11 +566,12 @@ class TestBatchTransaction:
     def test_commit_once_and_visible(self, storage):
         """块内多次写一次提交, 块后可见, 标志复位."""
         cid = storage.add_course("事务课")
+        target = os.path.abspath("/x/y.txt")   # 登记侧存 abspath, 平台同构
         with storage.transaction():
             fid = storage.add_folder(cid, None, "夹")
-            storage.add_resource(cid, "file", "/x/y.txt", folder_id=fid)
+            storage.add_resource(cid, "file", target, folder_id=fid)
         assert storage.list_folders(cid)[0]["name"] == "夹"
-        assert storage.list_resources(cid)[0]["path_or_url"] == "/x/y.txt"
+        assert storage.list_resources(cid)[0]["path_or_url"] == target
         assert storage._in_batch is False
 
     def test_rollback_on_error(self, storage):
