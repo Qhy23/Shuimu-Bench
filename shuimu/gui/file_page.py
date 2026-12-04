@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from shuimu.core.config import workspace_root_value
 from shuimu.core.controller import Controller, detect_kind
 from shuimu.core.paths import default_workspace_root
 from shuimu.gui import dialogs, file_icons, plugin_menu, theme
@@ -108,6 +109,15 @@ class FileBrowserPage(QWidget):
                  parent=None):
         super().__init__(parent)
         self._ctl = controller
+        if workspace_root is None and controller is not None:
+            # 启动默认目录 = 课程文件管理区 (2026-12-04 新问题9); 管理
+            # 区可能尚未建出(首启无课程), 建之; 不可建则保持现状, 用户
+            # 可经路径栏自行切换. 显式传入 workspace_root 时不动.
+            workspace_root = workspace_root_value(controller.config)
+            try:
+                os.makedirs(workspace_root, exist_ok=True)
+            except OSError:
+                pass
         self._workspace_root = workspace_root or default_workspace_root()
         # 应用内部剪贴板; 可由主窗口注入共享实例(与左栏课程树互通),
         # 语义为原地变异更新, 各页不得整体重绑

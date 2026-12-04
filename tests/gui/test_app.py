@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QPushButton
 
 from shuimu.core import url_open
+from shuimu.core.config import workspace_root_value
 from shuimu.gui import artwork as shuimu_gui_artwork
 from shuimu.gui import main_window as shuimu_app
 from shuimu.gui import theme
@@ -66,6 +67,19 @@ def test_add_link_via_controller_shows_in_tree(qtbot, tmp_path):
     leaf = course_node.child(0)
     assert "learn.tsinghua.edu.cn" in leaf.text(0)
     assert leaf.toolTip(0) == "https://learn.tsinghua.edu.cn"
+    storage.close()
+
+
+def test_startup_workspace_root_is_courses_area(qtbot, tmp_path):
+    """启动时中栏默认目录 = 课程文件管理区, 目录不存在则建出 (新问题9)."""
+    storage = Storage(str(tmp_path / "ui-ws.db"))
+    window = MainWindow(storage, schedule_path=str(tmp_path / "sched.yaml"),
+                        links_path=str(tmp_path / "links.yaml"))
+    qtbot.addWidget(window)
+    expected = workspace_root_value(window.ctl.config)
+    assert window.workspace_root == expected
+    assert os.path.isdir(expected)           # 首启不存在也已建出
+    assert window.file_page.root_edit.text() == expected
     storage.close()
 
 

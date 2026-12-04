@@ -7,6 +7,7 @@
 
 import json
 import os
+import shutil
 from copy import deepcopy
 
 import pytest
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QMessageBox
 
 from shuimu.core.config import DEFAULTS
 from shuimu.core.controller import Controller
+from shuimu.core.paths import default_workspace_root
 from shuimu.core.storage import Storage
 from shuimu.gui import theme
 from shuimu.gui.file_page import FileBrowserPage
@@ -44,6 +46,63 @@ def page(tmp_path, monkeypatch, qtbot):
     qtbot.addWidget(page)
     yield page, ctl, ws
     storage.close()
+
+
+class TestStartupRoot:
+    """启动默认目录 = 课程文件管理区 (2026-12-04 新问题9)."""
+
+    def test_controller_default_is_courses_workspace(self, tmp_path,
+                                                     monkeypatch, qtbot):
+        """带 controller 且未显式指定: 默认 = 配置的管理区, 根缺失则建出."""
+        monkeypatch.setattr("shuimu.core.controller.template_links_path",
+                            lambda: str(tmp_path / "no-such-links-template.yaml"))
+        cfg = deepcopy(DEFAULTS)
+        area = tmp_path / "管理区"
+        cfg["workspace"]["root"] = str(area)
+        storage = Storage(str(tmp_path / "startup.db"))
+        ctl = Controller(storage, config=cfg,
+                         schedule_path=str(tmp_path / "s.yaml"),
+                         links_path=str(tmp_path / "links.yaml"))
+        try:
+            # Controller 开库即为无目录课程补盘, 管理区通常已存在;
+            # 删掉模拟"根目录被清掉后启动"的形态
+            shutil.rmtree(area)
+            page = FileBrowserPage(ctl)
+            qtbot.addWidget(page)
+            assert page.workspace_root == str(area)
+            assert area.is_dir()
+            assert page.root_edit.text() == str(area)
+        finally:
+            storage.close()
+
+    def test_without_controller_falls_back(self, qtbot):
+        """无 controller 且未显式指定: 维持原回退默认(content/ 或家目录)."""
+        page = FileBrowserPage()
+        qtbot.addWidget(page)
+        assert page.workspace_root == default_workspace_root()
+
+    def test_explicit_root_not_overridden(self, qtbot, tmp_path,
+                                          monkeypatch):
+        """显式传入 workspace_root: 不改用管理区, 也不重建管理区."""
+        monkeypatch.setattr("shuimu.core.controller.template_links_path",
+                            lambda: str(tmp_path / "no-such-links-template.yaml"))
+        cfg = deepcopy(DEFAULTS)
+        area = tmp_path / "管理区"
+        cfg["workspace"]["root"] = str(area)
+        storage = Storage(str(tmp_path / "explicit.db"))
+        ctl = Controller(storage, config=cfg,
+                         schedule_path=str(tmp_path / "s.yaml"),
+                         links_path=str(tmp_path / "links.yaml"))
+        try:
+            given = tmp_path / "given"
+            given.mkdir()
+            shutil.rmtree(area)               # 根缺失时显式根也不触碰它
+            page = FileBrowserPage(ctl, workspace_root=str(given))
+            qtbot.addWidget(page)
+            assert page.workspace_root == str(given)
+            assert not area.exists()
+        finally:
+            storage.close()
 
 
 class _FakeBox:
