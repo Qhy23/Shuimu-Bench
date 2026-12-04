@@ -77,6 +77,21 @@ def open_course_dir(window, course_id: int) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
 
+def browse_course_dir(window, course_id: int) -> None:
+    """在中栏文件页显示课程真实文件目录 (2026-12-04 新问题8).
+
+    切到中栏"文件"页签并把工作目录定位到该课程目录; 未设置目录时
+    状态栏提示, 目录已从磁盘消失时由 set_workspace_root 保持现状
+    并提示(与"在中栏定位"同一条路径).
+    """
+    path = window.ctl.course_real_dir(course_id)
+    if not path:
+        window.statusBar().showMessage("该课程未设置文件目录")
+        return
+    window.center_tabs.setCurrentWidget(window.file_page)
+    window.set_workspace_root(path)
+
+
 def ask_ai_about_course(window, course_id: int) -> None:
     """左栏课程右键"询问 AI": 切右栏 AI 页并预选该课程 (2026-11-29).
 

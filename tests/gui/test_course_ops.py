@@ -136,8 +136,8 @@ class TestMenus:
         window, _s, _c, _f1, _f2, _rid, course = _setup(qtbot, tmp_path)
         assert _texts(window._build_course_menu(course)) \
             == ["新建课程", "新建目录", "添加链接", "",
-                "设置文件目录...", "打开文件目录", "询问 AI...", "",
-                "刷新", "", "删除课程"]
+                "设置文件目录...", "在中栏显示目录", "在系统文件管理器打开",
+                "询问 AI...", "", "刷新", "", "删除课程"]
         assert _texts(window._build_course_menu(None)) \
             == ["新建课程", "", "刷新"]
         folder_node = course.child(0)
@@ -444,14 +444,63 @@ class TestCourseRealDirFlow:
             storage.close()
 
     def test_course_menu_has_dir_actions(self, qtbot, tmp_path):
-        """课程右键菜单含 设置/打开文件目录."""
+        """课程右键菜单含 设置/中栏显示/系统打开 文件目录."""
         window, storage = self._window(qtbot, tmp_path)
         try:
             top = window.course_tree.topLevelItem(0)  # 默认课程
             actions = [action.text()
                        for action in window._build_course_menu(top).actions()]
             assert "设置文件目录..." in actions
-            assert "打开文件目录" in actions
+            assert "在中栏显示目录" in actions
+            assert "在系统文件管理器打开" in actions
+        finally:
+            storage.close()
+
+    def test_browse_course_dir_switches_center(self, qtbot, tmp_path):
+        """在中栏显示目录: 切文件页并把工作目录定位到课程目录."""
+        window, storage = self._window(qtbot, tmp_path)
+        target = tmp_path / "浏览课目录"
+        target.mkdir()
+        cid = storage.add_course("浏览课", str(target))
+        window.reload_courses()
+        course_files.browse_course_dir(window, cid)
+        try:
+            assert window.center_tabs.currentWidget() is window.file_page
+            assert window.workspace_root == str(target)
+            assert "工作目录" in window.statusBar().currentMessage()
+        finally:
+            storage.close()
+
+    def test_browse_course_dir_without_dir_hints(self, qtbot, tmp_path):
+        """课程未设目录: 状态栏提示, 不切页不换目录."""
+        window, storage = self._window(qtbot, tmp_path)
+        cid = storage.add_course("无目录课", "")
+        window.reload_courses()
+        before_root = window.workspace_root
+        before_tab = window.center_tabs.currentWidget()
+        course_files.browse_course_dir(window, cid)
+        try:
+            assert window.center_tabs.currentWidget() is before_tab
+            assert window.workspace_root == before_root
+            assert "未设置文件目录" in window.statusBar().currentMessage()
+        finally:
+            storage.close()
+
+    def test_browse_course_dir_missing_dir_keeps_root(self, qtbot, tmp_path,
+                                                      monkeypatch):
+        """目录已从磁盘消失: 保持当前工作目录并提示, 不崩."""
+        window, storage = self._window(qtbot, tmp_path)
+        cid = storage.add_course("失效目录课", str(tmp_path / "gone"))
+        window.reload_courses()
+        before_root = window.workspace_root
+        warned = []
+        monkeypatch.setattr("shuimu.gui.file_page.warn",
+                            lambda *args, **kwargs: warned.append(args))
+        course_files.browse_course_dir(window, cid)
+        try:
+            assert warned                    # 经文件页既有 warn 提示
+            assert window.workspace_root == before_root
+            assert "目录不存在" in window.statusBar().currentMessage()
         finally:
             storage.close()
 
